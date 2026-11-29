@@ -288,8 +288,8 @@ minutes at w = 23.  To fill many points in parallel processes:
   optionally for the inner subcube (GULLI=1).
 * obliques (https://github.com/rokicki/obliques): certificates for the
   optional certified stages (CERT=1, `-C get`).
-* quad: the quadrant (strip) slotnet solver, a separate repository that
-  builds on a copy of this code.
+* slotsolver (https://github.com/rokicki/slotsolver): `quad`, the
+  quadrant (strip) slotnet solver, which builds on a copy of this code.
 
 ## License
 
