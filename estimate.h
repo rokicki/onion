@@ -80,6 +80,9 @@ double worstBandMoves(Chain &chain, int w, ll D, bool odd) ;
 // Estimated merged moves of one onion band of the chain: w rows, D
 // deep layers, odd = whether the cube has a middle layer.
 double estimateBand(Chain &chain, int w, ll D, int odd, bool worst) ;
+// Make the greedy layout choose widths by exact band costs (average
+// case); -cgw: back to the cg model alone.
+void installExactWidths(OnionOptions &opt, LeftoverSolver &left) ;
 
 // The inner-subcube solver a plan uses (worst: only one with a proven
 // bound); null for the leftover solvers.

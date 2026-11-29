@@ -1,3 +1,5 @@
+#include <cstdlib>
+#include <memory>
 #include "estimate.h"
 #include <random>
 #include <cmath>
@@ -518,6 +520,50 @@ struct BandCoster {
 } ;
 }
 
+// Greedy widths from the exact costs: the band just outside D deep
+// layers gets the width minimising (onion + leftover moves) / width,
+// by the same local search as the DP, from the model's width.  The
+// chain is the greedy's (chains[1] from D2 deep layers).
+void installExactWidths(OnionOptions &opt, LeftoverSolver &left) {
+   std::vector<Chain *> chains = opt.chains ;
+   int D2 = opt.D2, wmax = opt.bands.wmax ;
+   bool midOnion = opt.midOnion ;
+   LeftoverSolver *lp = &left ;
+   auto costers = std::make_shared<std::map<int, BandCoster>>() ;
+   opt.bands.exact = [=](ll n, ll D, int guess) -> int {
+      OnionOptions o ;
+      o.midOnion = midOnion ;
+      int odd = midMode(n, o) ;
+      auto it = costers->find(odd) ;
+      if (it == costers->end())
+         it = costers->emplace(odd, BandCoster(chains, odd, false,
+                               leftoverCosts(*lp, false))).first ;
+      BandCoster &bc = it->second ;
+      int ci = (chains.size() > 1 && D >= D2) ? 1 : 0 ;
+      int wcap = (int)std::min<ll>(D, wmax) ;
+      auto c = [&](int x) { return bc.total(ci, x, D) / x ; } ;
+      int w = std::min(std::max(guess, 1), wcap) ;
+      double cw = c(w) ;
+      while (true) {
+         if (w > 1 && c(w - 1) < cw)
+            cw = c(--w) ;
+         else if (w < wcap && c(w + 1) < cw)
+            cw = c(++w) ;
+         else
+            break ;
+      }
+      if (getenv("REFSOLVE_WDBG")) {
+         fprintf(stderr, "n=%lld D=%lld guess=%d pick=%d:", (long long)n,
+                 (long long)D, guess, w) ;
+         for (int x=1; x<=std::min(wcap, w + 3); x++)
+            fprintf(stderr, " %d:%.0f(o%.0f,l%.0f)", x, c(x),
+                    bc.onion(ci, x, D) / x, bc.left(x, D) / x) ;
+         fprintf(stderr, "\n") ;
+      }
+      return w ;
+   } ;
+}
+
 BandPlan dpBands(ll n, std::vector<Chain *> chains, LeftoverSolver &left,
                  const OnionOptions &opt) {
    BandPlan plan ;
@@ -636,7 +682,7 @@ BandPlan greedyBands(ll n, std::vector<Chain *> chains,
       if (keep)
          plan.layout.push_back({(int)lo, (int)hi, ci}) ;
       hi = lo - 1 ;
-      w = bandWidth(H - hi, opt.bands) ;
+      w = bandWidth(H - hi, opt.bands, n) ;
    }
    plan.exact = keep ;
    return plan ;

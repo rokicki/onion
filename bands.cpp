@@ -2,7 +2,7 @@
 #include <algorithm>
 #include <cmath>
 
-int bandWidth(ll D, const BandRule &rule) {
+int bandWidth(ll D, const BandRule &rule, ll n) {
    if (rule.wfixed > 0)
       return rule.wfixed ;
    int best = 1 ;
@@ -22,6 +22,8 @@ int bandWidth(ll D, const BandRule &rule) {
          best = x ;
       }
    }
+   if (rule.exact && !rule.worst && n > 0)
+      return rule.exact(n, D, best) ;
    return best ;
 }
 
@@ -36,7 +38,7 @@ std::vector<std::pair<int,int>> makeBands(int n, const BandRule &rule) {
       int lo = std::max(2, hi - w + 1) ;
       bands.push_back({lo, hi}) ;
       hi = lo - 1 ;
-      w = bandWidth(H - hi, rule) ;
+      w = bandWidth(H - hi, rule, n) ;
    }
    return bands ;
 }

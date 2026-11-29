@@ -66,7 +66,9 @@ static void usage() {
    "            (default ~/.cache/refsolve); -Co 0: no certified pairs\n"
    "  -G        group-aware planning (fewer distinct patterns)\n"
    "  -W w      fixed band width (default: automatic)\n"
-   "  -cg x     band rule: setup cost per pattern group (default 7)\n"
+   "  -cg x     band rule: setup cost per pattern group (default 7); the\n"
+   "            greedy then picks the exact cheapest width near it\n"
+   "  -cgw      greedy widths by the cg model alone (before 2026-11-29)\n"
    "  -K x      band rule: fixed cost per stage (default 24)\n"
    "Estimates (no solve):\n"
    "  -e        estimate the move count for size n\n"
@@ -125,6 +127,7 @@ int main(int argc, char *argv[]) {
    ll seed = 1, randmoves = 0, solves = 1, pa = 0, pb = 0 ;
    bool readmoves = false, readfacelets = false, writemoves = false ;
    bool estimateOnly = false, selftest = false, modelrep = false ;
+   bool exactWidths = true ;   // greedy widths by exact band costs (-cgw: model)
    bool phaseStats = false ;
    int leftBeam = 4, pairBeam = 1 ;
    std::string certDir, certCache, gulliDir ;
@@ -153,6 +156,7 @@ int main(int argc, char *argv[]) {
       else if (a == "-g") opt.planner = 0 ;
       else if (a == "-W") opt.bands.wfixed = atoi(next()) ;
       else if (a == "-cg") opt.bands.cg = atof(next()) ;
+      else if (a == "-cgw") exactWidths = false ;
       else if (a == "-K") opt.bands.kk = atof(next()) ;
       else if (a == "-e") estimateOnly = true ;
       else if (a == "-P") { pa = (ll)atof(next()) ; pb = (ll)atof(next()) ; }
@@ -268,6 +272,8 @@ int main(int argc, char *argv[]) {
                         : chainFiles[0].substr(0, sl + 1))
                        + "leftover.cost" ;
    }
+   if (exactWidths)
+      installExactWidths(opt, left) ;
    if (modelrep) {
       modelReport(chain, n & 1, opt.bands.worst, left, std::cout) ;
       return 0 ;

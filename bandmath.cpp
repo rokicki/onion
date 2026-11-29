@@ -410,6 +410,10 @@ const Walk &walkCounts(const BandTab &b, unsigned keep, unsigned trans) {
 // log1p and expm1, by their series near 0 (exact to double precision
 // there: the first dropped term is below 1e-19 relative)
 static inline double fastLog1p(double x) {
+   // x <= -1: the mass left is 0 (x = -1 up to rounding, e.g. when only
+   // the two groups of a pair remain); log1p would give NaN below -1
+   if (x <= -1)
+      return -INFINITY ;
    double ax = std::fabs(x) ;
    if (ax < 1e-5)   // first dropped term x^5 / 5 < 1e-20 relative
       return x * (1 - x * (1.0 / 2 - x * (1.0 / 3 - x * (1.0 / 4)))) ;

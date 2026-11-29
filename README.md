@@ -258,10 +258,13 @@ Against actual solves (4 solves each, greedy layout, older estimator):
 | 32 | 21404    | 21170          |
 
 For large n the count tends to L / (4 w) n^2, with L stages per chain
-and band width w.  The greedy layout (the default) picks w by a cost
-rule, about lg D - 6 for D deep layers (w = 23 at the deepest bands of
-n = 2^30), capped by `-Wmax` (default 30; it was 11 until 2026-11-29,
-which made large estimates Theta(n^2): 1.4546 n^2 at 2^30).
+and band width w.  The greedy layout (the default) gives each band the
+width with the lowest exact cost per depth (onion plus leftover moves,
+divided by w), by a local search starting from a simple cost model
+(`-cg`, `-K`; `-cgw` uses the model alone, the rule before 2026-11-29,
+which picked about one width too narrow: 3-6% more moves from n = 128
+on).  Widths are capped by `-Wmax` (default 30; it was 11 until
+2026-11-29, which made large estimates Theta(n^2)).
 
 ## Caches and the cost of estimates
 
