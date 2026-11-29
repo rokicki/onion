@@ -1,0 +1,292 @@
+# refsolve: onion reference solver
+
+Solves the n x n x n Rubik's cube for any n (from 2 to past 2^30 in
+estimate mode), with the centres done by the **onion** method: bands of
+depths from the centre outwards, each band's oblique orbits solved by a
+chain of "stages" (one column turn per deep layer per stage, grouped by
+row pattern), giving about L/(4w) n^2 moves for chains of L stages and
+bands of width w ~ lg n.  This repository is self-contained: C++17 and
+make, nothing else (two optional extras fetch data from GitHub).
+
+## Quick start
+
+    make                        # about 30 s
+    ./refsolve -T 13            # self-test: solves and checks n = 2..13
+    ./refsolve 64               # solve a random 64-cube (seed 1)
+    ./refsolve -s 64            # the same, slowly, with a full replay check
+    ./refsolve -e 1048576       # estimate the moves for n = 2^20 (no solve)
+    ./refsolve -w -e 4096       # proven worst-case bound instead
+
+A solve prints one summary line, `N <n> moves <merged> (raw <raw>), ...`,
+then a line with the band plan, time and check.  Merged moves (same-axis
+turns combined, cancelled layers removed) are the metric throughout.
+Full solves keep the cube in memory (about 6 n^2 bytes plus the moves),
+practical to n ~ 65536; beyond that use `-e`.
+
+A whole-cube solver for the n x n x n cube (n >= 2, odd or even), built
+to show the onion centre method end to end.  It is simple and
+single-threaded, and it checks itself.  By default the centres are
+tracked in O(1) per move (FAST.md), so a solve is O(n^2); `-s` instead
+applies every move to the whole cube, O(n^3), with the same moves, and
+checks the solution by replaying it.  Options follow brobdicube's names
+where they overlap.
+
+## Build and run
+
+    make
+    ./refsolve 20              # solve a random 20-cube, report moves
+    ./refsolve -M 10 33        # 10 random 33-cubes, with the average
+    ./refsolve -r 200 -o 12    # 200 random moves, print the solution
+    ./refsolve -i 9 < scr.txt  # scramble moves from stdin
+    ./refsolve -f 9 < fl.txt   # facelets from stdin (URFDLB, n*n each)
+    ./refsolve -e 1000000000   # estimate moves for a 1e9-cube
+    ./refsolve -P 64 1e9       # estimates for 64, 128, 256, ...
+    ./refsolve -w -e 4096      # worst case instead of average
+    ./refsolve -s 40           # slow: every move on the whole cube, checked
+    ./refsolve -S -d 40        # per-phase statistics, every band
+    ./refsolve -seed 7 40      # another random cube
+    ./refsolve -B dp 128       # dynamic-programming band layout
+    ./refsolve -B both -e 4096 # greedy and DP layouts, estimated
+    ./refsolve -c nets/hg5.chain 64   # one chain only (default: all)
+    ./refsolve -T 13           # self-test, sizes 2..13
+
+Moves use brobdicube notation: `kF` turns the single layer at depth k
+from face F (`F` alone is depth 1), with `'` and `2` as usual.
+Output lines start with a space.  Two counts are given: raw (moves as
+emitted) and merged (consecutive same-axis turns combined, with layers
+whose turns cancel removed; this is the metric used throughout).
+
+## Optional: certified solvers ("work harder on smaller cubes")
+
+    make clean ; make CERT=1
+    ./refsolve -C get 40                         # fetch with git, then solve
+    ./refsolve -C path/to/obliques/certificate 40    # a local clone
+
+With `make CERT=1` and `-C dir` (the `certificate/` directory of
+https://github.com/rokicki/obliques, whose `pools/` beside it are also
+read; `-C get` fetches both with a sparse git clone into
+`~/.cache/refsolve/obliques`, about 60 MB, nothing of it in this
+repository), three certified stage solvers come in, with proven bounds
+per orbit:
+
+* x-centre orbits (d, d): 44, in place of the 3-cycle leftovers
+  (`cert.cpp`);
+* wings: the certificate's relative 3-cycle lines (`wing/relcycles.txt`,
+  longest 9; also `cycles.txt` and the wing algorithms) join the batched
+  3-cycle library; with the pair lines of `wing/relpairs.txt` (two
+  orbits that both need a 9-move 3-cycle share one line of at most 17)
+  a step costs at most 8.5 per unit of need: 102 an orbit + 6 once
+  (one unpaired orbit a round), + 20 once for the frame (12 3-cycles at most; the solver
+  uses the fewest, need = (24 - odd cycles) / 2).  For each 3-cycle the
+  library takes the line with the least slice moves + w x outer moves;
+  each solve tries a few w and keeps the shortest (short lines win on
+  small cubes, few slice moves on large ones, where batching pays the
+  outer moves once a round).  The certificate's staged wing method
+  (162, or 155 on even orbits) is dominated and not used;
+* oblique pairs (p, q) / (q, p) of the inner subcube: 69 a pair, used
+  tentatively (`certobl.cpp`, the P = 80 small certificate with
+  certsolve's boundary choice: 1ud + 2ud <= 33, 3ax + 4op <= 38
+  guarantees 71; 69 is proved, but not yet that this search reaches it).  The plain table
+  lines are tried first; the search for an alternative first-stage
+  line runs only when they exceed the budget, and its actions (pool
+  algorithms) are built on first use.  These lines may change wing
+  parity; after the centres, every orbit left odd is fixed at once by
+  S D2 S D2 S D2 S D2 S (S = a quarter turn of each such orbit's slice;
+  4 + 5 per orbit, keeping centres, corners and the other orbits).
+  `-Co 0` leaves the pairs out.
+
+With the certified pairs the DP's inner subcube (the innermost band,
+no onion) is solved by them, its x-centres by the certified diagonal
+solver and, for odd n, its middle lines (r, mid) by the certified mid
+solver (certificate/mid: stages none..UD and UD..LFRB, worst 18 + 21 =
+39 per orbit; same concise rule as the diagonal, lines checked on a
+5x5x5).  The worst-case bound then equals certsolve's exactly,
+P k(k-1)/2 + (D + W) k + 30 for even n and P k(k-1)/2 + (D + M + W) k
++ 30 for odd n (P = 69, D = 44, M = 39, W = 107), up to the first onion
+band (n = 137 odd, ~136 even), and is lower beyond (n = 201: -11,895;
+n = 511: -578,079).
+
+The first run rebuilds the stage tables from the small certificates,
+single-threaded (x-centre tables about 10 minutes, mid tables about
+40 minutes (114M positions), the four pair
+tables longer, about 1.6 GB on disk), cached in `~/.cache/refsolve`
+(or `-Cc dir`); later runs load them.  Without CERT=1 none of this is
+compiled, and a plain build rejects `-C`.
+
+## Optional: gullicube's centre solver for the inner subcube
+
+    make clean ; make GULLI=1          # fetches gullicube into ext/gullicube
+    ./refsolve -I ext/gullicube/data 128
+
+`make GULLI=1` compiles gullicube's centre solver (pair, diagonal and
+mid beams with finish tables, one merge; from `GULLISRC`, default
+`ext/gullicube/src`, which make fetches from
+https://github.com/rokicki/gullicube at a pinned commit, about 35 MB) into the executable (`gulli.cpp`, C++20,
+single-threaded), and `-I datadir` (its `*.cls` data) makes it the
+inner-subcube solver for average-case solves (`-Ib w`: beam width,
+default 16; `-time s` instead picks the width by gullicube's own time
+budget: probes at widths 1, 2, 4, ..., then the widest its calibrated
+curve predicts to fit).  The DP's core is 80-83 depths at every n from
+200 to 65536 (a ~168-cube), where width 16 takes ~86 s single-threaded
+(widths 4/8/16/32: 23/42/86/172 s, 25.3/24.5/23.8/23.3 moves per
+orbit).  Its cost per size is sampled once (to 128 depths; flat per
+orbit beyond) and cached.  It has no
+proven bound, so worst-case plans do not use it.  Measured (DP
+layout): n = 64 26,945 moves (plain 45,725), n = 128 101,268 (138,775).
+
+## Solve order
+
+1. **Wing parity.**  Each wing orbit with an odd permutation gets one
+   slice quarter turn.  Nothing later changes wing parity (onion
+   stages turn each layer from both sides alike, and 3-cycles are
+   even), except the certified pair lines (see above).
+2. **Centres** (`onion.cpp`).  Bands of depths, from the centre
+   outwards.  For a band with rows R, and deep layers D (deeper than R),
+   the hook orbits (r, c) and (c, r) are solved by the chain
+   of stages: each orbit gets one on/off bit per stage from the
+   planner, and each stage turns every deep column once, grouped by row
+   pattern.  For odd n the middle-line orbits (r, mid) of the band
+   rows ride along: the middle layer, turned once per stage anyway, is
+   turned in the group of the rows whose middle-line orbit takes that
+   stage on (each stage gives such an orbit a double 3-cycle; the
+   phase planners on those menus reach every state).  This costs
+   almost nothing beyond a few more groups (-Lm 0: the old way, by
+   leftovers; the innermost band, with no deep layers, always uses
+   leftovers).  Then the same-band orbits are solved by pure 3-cycles
+   (`leftover.cpp`): fewest
+   3-cycles for the colours, then a beam (-L, default 4) over their
+   order and realisations so that setups cancel (about 63 merged moves
+   an orbit).  Mirror orbits (r, c) and (c, r) are planned together
+   (-Lp, default 1): one slice commutator can advance both (about 104
+   moves a pair against 128).
+3. **Colours** are renamed so the centres carry the standard colours
+   (the onion leaves the cube in some rotation; the frame).
+4. **Wings relative to the frame** (`wings.cpp`).  The frame (corners,
+   middle edges, every other wing orbit) moves only by outer turns, so
+   each wing orbit is solved relative to it, tracked on a 7x7x7
+   stand-in (on even n its edges are virtual, with the corners'
+   parity).  Orbits made odd after step 1 (certified pairs) first get
+   the shared parity fix S D2 S D2 S D2 S D2 S (4 + 5 per orbit).  Then
+   at most 12 relative 3-cycles per orbit (the fewest), batched across
+   depths; a line's outer turns need no undo.  Lines: brobdicube's
+   base algorithms, and with -C the certificate's (`relcycles.txt`,
+   longest 9: 108 an orbit).
+5. **The frame** as one 3x3x3, two-phase with outer turns only
+   (`corners.cpp`): phase-1 solutions are tried in order until the
+   total is at most 20 (worst cases count 20, the bound when run to
+   the end; with its effort limit, 300 phase-1 solutions, a position
+   may take a few more, which the self-test reports).  This solves the
+   corners, the middle edges and every wing orbit with them.
+
+The final cube is checked, and in the self-test the emitted solution is
+replayed on an independent sticker simulator (`stickercube.cpp`).
+
+## Files
+
+| file | what it does |
+|------|--------------|
+| `util`, `moves` | basic types, move parsing and printing |
+| `xorbit.h`, `threecube.h`, `xcube` | cube state (from brobdicube): one 24-element orbit per centre class, wings, a 3x3x3 for corners |
+| `stickercube` | independent 3D sticker simulator (tests only) |
+| `sink` | where moves go: apply, count raw and merged, print |
+| `stage` | onion stage files, executing a stage, measuring its effect on hook orbits |
+| `planner` | which stages each orbit must take (backward reachable sets) |
+| `chain` | a chain file: phases of stages, frames, planners |
+| `bands` | the band layout (width rule, average or worst case) |
+| `onion` | the band loop |
+| `cycles` | solving a permutation with 3-cycles |
+| `leftover` | pure 3-cycle libraries for centre orbits |
+| `corners`, `wings` | the 3x3x3 part and the wings |
+| `inner.h` | the inner-subcube solver interface |
+| `cert`, `certobl`, `certcommon.h` | optional (make CERT=1): certified x-centre, wing and oblique pair stages |
+| `gulli` | optional (make GULLI=1): gullicube's centre solver as the inner solver |
+| `solve` | the whole solve, and the self-test |
+| `estimate` | move counts for any n without solving |
+| `main.cpp` | options |
+| `ovhpoint.cpp` | one estimator grid point, for filling the cache in parallel (`make ovhpoint`) |
+| `tools/` | `bandcheck` (estimator formula against the executor), `stagedump` (a stage's effect); `make tools` |
+| `nets/` | the stage nets and chains (all loaded by default; cheapest `nets/hg5s150.chain`: hg5 with the 17-stage xx0011 net from search s150, 1-2% under hg5 at every n) |
+
+## Estimates
+
+`-e` and `-P` predict the merged move count without solving.
+
+* Average case: the onion part is an exact formula (`bandmath.h`): the
+  merged count of a band splits into pieces that depend only on
+  neighbouring row-pattern groups, measured by running the real stage
+  executor into a merge counter, weighted by exact probabilities from
+  the planners' bit probabilities.  It matches the executor move for
+  move except when some stage has a single group (tiny D w; a move or
+  two).  Leftovers, wings and corners use sampled per-orbit costs.
+* Worst case (`-w`): a proven upper bound on the raw (hence merged)
+  moves, checked against every self-test solve.
+* `-B dp` lays out the bands by dynamic programming (a chain per band),
+  `-g` / `-B greedy` by a greedy rule; plans print as width x count
+  runs from the centre out.
+* Speed.  The planner evaluates the average-case formula exactly for
+  D <= 64 deep layers and, above that, by a cubic in log D through grid
+  points 2^(1/8) apart (error well under a move).  Grid values and the
+  bit probabilities are static per chain, so they are cached next to
+  the chain file (nets/X.chain.ovh, nets/X.chain.bits, tagged with a
+  hash of the chain; a stale cache is rebuilt).  With the caches
+  filled a DP estimate takes about 0.1 s at any n up to 2^20; filling
+  them takes seconds for n up to a few thousand, about a minute for
+  n = 65536.  The formula costs about 2^w per stage, so the average-
+  case DP stops at width 16 unless -Wmax says otherwise (worst case:
+  30).
+
+DP solves against the DP average estimate (whole solve, one random
+position each, seed 1):
+
+| n    | estimate   | solve      |
+|------|------------|------------|
+| 64   | 48,983     | 48,879     |
+| 256  | 425,657    | 425,153    |
+| 1024 | 4,251,060  | 4,248,895  |
+| 4096 | 48,429,500 | 48,424,813 |
+
+(Before the leftover planners: 52,696, 444,659, 4,351,743 and
+48,946,158 moves.  The n = 4096 solve takes about 3 minutes, mostly
+the mirror-pair planner; -Lp 0 skips it.)
+
+Against actual solves (4 solves each, greedy layout, older estimator):
+
+| n  | estimate | actual average |
+|----|----------|----------------|
+| 16 | 7020     | 6903           |
+| 17 | 7922     | 7837           |
+| 32 | 21404    | 21170          |
+
+For large n the count tends to L / (4 w) n^2, with L stages per chain
+and band width w.  The greedy layout (the default) picks w by a cost
+rule, about lg D - 6 for D deep layers (w = 23 at the deepest bands of
+n = 2^30), capped by `-Wmax` (default 30; it was 11 until 2026-11-29,
+which made large estimates Theta(n^2): 1.4546 n^2 at 2^30).
+
+## Caches and the cost of estimates
+
+The estimator's band costs come from grid points (width w, depth D),
+each computed exactly once and cached in `nets/<chain>.ovh`; bit
+probabilities in `nets/<chain>.bits`; leftover (3-cycle) costs in
+`nets/leftover.cost`.  The repository ships them filled, so estimates
+are fast (seconds at any n up to 2^30 for the default greedy layout).
+A missing grid point costs about 2^w per stage and grows ~2.3x per
+extra row of width: seconds at w <= 16, ~1 minute at w = 20, ~20
+minutes at w = 23.  To fill many points in parallel processes:
+
+    make ovhpoint
+    REFSOLVE_OVH_LIST=1 ./refsolve -e 1073741824 | grep '^OVH'   # list missing points
+    ./ovhpoint nets/hg5.chain 0 23 536870912     # one point -> a cache line
+    # append the printed lines to nets/hg5.chain.ovh, then run -e again
+
+## Related
+
+* brobdicube (https://github.com/rokicki/brobdicube): the O(n^2 / lg n)
+  solver this one borrows notation, cube representation and base
+  algorithms from; option names follow it where they overlap.
+* gullicube (https://github.com/rokicki/gullicube): beam solver used
+  optionally for the inner subcube (GULLI=1).
+* obliques (https://github.com/rokicki/obliques): certificates for the
+  optional certified stages (CERT=1, `-C get`).
+* quad: the quadrant (strip) slotnet solver, a separate repository that
+  builds on a copy of this code.

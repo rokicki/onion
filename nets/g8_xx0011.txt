@@ -1,0 +1,17 @@
+2U2 L#2D 2F#R' 3U R#nf
+2D' L'#R' 2F2 R R' 2U R#3U#nf
+2L2 U'#U 2L' U 2B2 U2#3R#nf
+2L#2L 2B'#U' 3R' U#nf
+2D2 L'#2D2 2L#F' 3U F#nf
+2D#2D2 2B#L' 3U' L#nf
+2D L'#L 2B L 2B2 L2#3U'#nf
+2D2 L'#F2 2L2 F' 2L' F'#3U'#nf
+2D2#2B 2D#L' 3U' L#nf
+#B' 2R2 B#3U2#nf
+#B 2R B'#3U#nf
+#D 2L D'#3R'#nf
+#B' 2L B#3L2#nf
+#B' 2D2 B#3R2#nf
+#R 2F' R'#3B#nf
+#U 2F U'#3L'#nf
+#B' 2U' B#3U'#nf

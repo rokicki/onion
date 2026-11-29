@@ -1,0 +1,17 @@
+;F;2D2;3L;nf
+2D L'#R' 2F2 R R' 2U' R#3U'#nf
+2D' L'#B' 2R2 B B' 2U' B#3U'#nf
+2D L#R' 2B2 R R' 2D' R#3D'#nf
+2L2 U'#B' 2D2 B B' 2R' B#3R'#nf
+2U' F2#2U2 2F'#L' 3D L#nf
+2U2 L'#R2 2B2 R2#3D#nf
+2R2 U'#F2 2D2 F2#3L#nf
+R#2L 2D'#F' 3U2 F#nf
+;R;2U;3D';nf
+;F;2L;3U2;nf
+;B;2U';3D2;nf
+;L;2U';3F';nf
+;F;2L2;3U';nf
+;F;2D;3L;nf
+;D;2L';3R';nf
+;D';2L';3L;nf

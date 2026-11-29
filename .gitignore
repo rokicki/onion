@@ -1,0 +1,7 @@
+*.o
+refsolve
+ovhpoint
+tools/bandcheck
+tools/stagedump
+ext/
+*.dSYM

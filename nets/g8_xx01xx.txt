@@ -1,0 +1,7 @@
+2D2 B'#F' 2L2 F F' 2U F#3U2#nf
+R'#F' 2D' F#3D'#nf
+2L2 B2#2R2 2U#B' 3L2 B#nf
+#R' 2U' R#3U'#nf
+#R' 2D R#3D#nf
+R'#R 2U' R'#3D#nf
+#F' 2D' F#3D'#nf
