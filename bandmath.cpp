@@ -1,3 +1,5 @@
+#include <string>
+#include <cstdio>
 #include "bandmath.h"
 #include <algorithm>
 #include <cmath>
@@ -1007,11 +1009,29 @@ OvhCache &ovhCache(Chain &chain) {
       std::ifstream in(file) ;
       unsigned long long h2 = 0 ;
       ok = (bool)(in >> std::hex >> h2 >> std::dec) && h2 == h ;
-      int o, w ;
-      ll D ;
-      double x ;
-      while (ok && in >> o >> w >> D >> x)
-         c.v[std::make_tuple(o, w, D)] = x ;
+      // line by line: a malformed or non-finite line (an old NaN) is
+      // skipped, not the end of the file (operator>> stops at "nan")
+      std::string line ;
+      std::getline(in, line) ;
+      int skipped = 0 ;
+      while (ok && std::getline(in, line)) {
+         int o, w ;
+         long long D ;
+         char xs[64] ;
+         if (sscanf(line.c_str(), "%d %d %lld %63s", &o, &w, &D, xs) != 4) {
+            skipped += !line.empty() ;
+            continue ;
+         }
+         double x = strtod(xs, nullptr) ;
+         if (!std::isfinite(x)) {
+            skipped++ ;
+            continue ;
+         }
+         c.v[std::make_tuple(o, w, (ll)D)] = x ;
+      }
+      if (skipped)
+         fprintf(stderr, "%s: skipped %d bad lines (recomputed when "
+                 "needed)\n", file.c_str(), skipped) ;
    }
    if (ok)
       c.out.open(file, std::ios::app) ;
@@ -1043,6 +1063,10 @@ double ovhAt(Chain &chain, int w, ll D, int odd) {
    }
    double x = expectedBandMoves(chain, w, D, odd) -
               2.0 * (double)D * (double)chain.totalStages() ;
+   if (!std::isfinite(x))
+      error(("! band overhead not finite: " + chain.name + " w " +
+            std::to_string(w) + " D " + std::to_string(D) + " odd " +
+            std::to_string(odd)).c_str()) ;
    c.v[key] = x ;
    if (c.out)
       c.out << (int)odd << " " << w << " " << D << " " << x << std::endl ;
