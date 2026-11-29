@@ -290,3 +290,11 @@ minutes at w = 23.  To fill many points in parallel processes:
   optional certified stages (CERT=1, `-C get`).
 * quad: the quadrant (strip) slotnet solver, a separate repository that
   builds on a copy of this code.
+
+## License
+
+This work is dual-licensed under the Mozilla Public License 2.0 and GPL 3.0 (or
+any later version). If you use this work, you can choose either (or both) license terms to adhere to.
+The license texts are in `LICENSE-MPL.md` and `LICENSE-GPL.md`.
+
+`SPDX-License-Identifier: MPL-2.0 OR GPL-3.0-or-later`
