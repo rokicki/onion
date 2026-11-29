@@ -1009,29 +1009,29 @@ OvhCache &ovhCache(Chain &chain) {
       std::ifstream in(file) ;
       unsigned long long h2 = 0 ;
       ok = (bool)(in >> std::hex >> h2 >> std::dec) && h2 == h ;
-      // line by line: a malformed or non-finite line (an old NaN) is
-      // skipped, not the end of the file (operator>> stops at "nan")
+      // line by line; a malformed or non-finite line is fatal (fix or
+      // delete the file), naming the file and the line
       std::string line ;
       std::getline(in, line) ;
-      int skipped = 0 ;
+      int lineno = 1 ;
       while (ok && std::getline(in, line)) {
-         int o, w ;
+         lineno++ ;
+         if (line.empty())
+            continue ;
+         int o, w, used = 0 ;
          long long D ;
          char xs[64] ;
-         if (sscanf(line.c_str(), "%d %d %lld %63s", &o, &w, &D, xs) != 4) {
-            skipped += !line.empty() ;
-            continue ;
-         }
-         double x = strtod(xs, nullptr) ;
+         double x = NAN ;
+         if (sscanf(line.c_str(), "%d %d %lld %63s %n", &o, &w, &D, xs,
+                    &used) == 4 && used == (int)line.size())
+            x = strtod(xs, nullptr) ;
          if (!std::isfinite(x)) {
-            skipped++ ;
-            continue ;
+            fprintf(stderr, "%s:%d: bad cache line \"%s\"\n", file.c_str(),
+                    lineno, line.c_str()) ;
+            error("! bad band-overhead cache file (fix or delete it)") ;
          }
          c.v[std::make_tuple(o, w, (ll)D)] = x ;
       }
-      if (skipped)
-         fprintf(stderr, "%s: skipped %d bad lines (recomputed when "
-                 "needed)\n", file.c_str(), skipped) ;
    }
    if (ok)
       c.out.open(file, std::ios::app) ;
