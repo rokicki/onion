@@ -44,13 +44,13 @@ gulli.o: gulli.cpp gulli.h inner.h | $(GULLISRC)
 %.o: %.cpp *.h
 	$(CXX) $(CXXFLAGS) -c $<
 
-tools: tools/bandcheck tools/stagedump
+tools: tools/bandcheck tools/stagedump tools/allpat
 tools/lcmeasure: tools/lcmeasure.cpp $(filter-out main.o,$(OBJS))
 	$(CXX) $(CXXFLAGS) -o $@ $< $(filter-out main.o,$(OBJS)) $(LDLIBS)
 tools/%: tools/%.cpp $(LIBSRCS:.cpp=.o)
 	$(CXX) $(CXXFLAGS) -o $@ $< $(LIBSRCS:.cpp=.o)
 
 clean:
-	rm -f *.o refsolve tools/bandcheck tools/stagedump tools/lcmeasure
+	rm -f *.o refsolve tools/bandcheck tools/stagedump tools/allpat tools/lcmeasure
 
 .PHONY: tools clean

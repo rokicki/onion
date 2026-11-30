@@ -1692,6 +1692,337 @@ double lowerBandMoves(Chain &chain, int w, ll D, int odd) {
    return total ;
 }
 
+// ------------------------------------------------ all patterns present
+//
+// The worst case: once a band has at least as many columns as row
+// patterns (2D + [odd] >= 2^w), take every pattern as present.  The walk
+// over the groups is then fixed (Gray order), and the split above gives
+// its merged count exactly: joints, each group's block, the interfaces
+// between consecutive opaque groups, the first and last interfaces, and
+// one move per column beyond one per group.  checkAllPatterns confirms
+// on the tables that leaving groups out never costs more.
+
+namespace {
+// Merged moves of one stage beyond its joints, one column per present
+// group (present == nullptr: all), and the axes its first and last
+// units start / end on.
+double stageWalk(const BandTab &b, const StageTab &t,
+                 const std::vector<char> *present, int &firstAx,
+                 int &lastAx) {
+   int w = b.w ;
+   size_t G = (size_t)1 << w ;
+   double total = 0 ;
+   long prev = -1 ;
+   bool between = false, any = false ;
+   firstAx = lastAx = -1 ;
+   for (size_t u=0; u<G; u++) {
+      unsigned p = grayPattern((unsigned)u) ;
+      if (present && !(*present)[p])
+         continue ;
+      int k = __builtin_popcount(p) ;
+      total += t.Ob[k] ;
+      if (!any)
+         firstAx = t.trans[k] ? t.colAx : t.startAx[k] ;
+      any = true ;
+      if (t.trans[k]) {
+         between = true ;
+         continue ;
+      }
+      if (prev < 0)
+         total += t.IJ[between][k] ;
+      else {
+         unsigned pg = (unsigned)prev ;
+         total += t.T[between][b.ti(__builtin_popcount(pg & p),
+                                    __builtin_popcount(pg & ~p),
+                                    __builtin_popcount(p & ~pg))] ;
+      }
+      prev = (long)p ;
+      between = false ;
+   }
+   if (prev >= 0) {
+      total += t.IE[between][__builtin_popcount((unsigned)prev)] ;
+      lastAx = between ? t.colAx
+                       : t.endAx[__builtin_popcount((unsigned)prev)] ;
+   } else if (any) {
+      total += t.JJ1 ;
+      lastAx = t.colAx ;
+   }
+   return total ;
+}
+
+// The same with every group present, from the cached walk counts.
+double stageAll(const BandTab &b, const StageTab &t, int &firstAx,
+                int &lastAx) {
+   int w = b.w ;
+   unsigned keep = (w >= 31) ? ~0u : ((1u << (w + 1)) - 1), trans = 0 ;
+   for (int k=0; k<=w; k++)
+      if (t.trans[k])
+         trans |= 1u << k ;
+   const Walk &wk = walkCounts(b, keep, trans) ;
+   double total = 0, binom = 1 ;
+   for (int k=0; k<=w; k++) {
+      total += binom * t.Ob[k] ;
+      binom = binom * (w - k) / (k + 1) ;
+   }
+   size_t TS = (size_t)(w + 1) * (w + 1) * (w + 1) ;
+   for (int f=0; f<2; f++)
+      for (size_t i=0; i<TS; i++)
+         if (wk.cnt[f][i] != 0)
+            total += wk.cnt[f][i] * t.T[f][i] ;
+   // pattern 0 comes first in Gray order
+   firstAx = t.trans[0] ? t.colAx : t.startAx[0] ;
+   if (wk.firstK >= 0) {
+      total += t.IJ[wk.firstF][wk.firstK] + t.IE[wk.lastF][wk.lastK] ;
+      lastAx = wk.lastF ? t.colAx : t.endAx[wk.lastK] ;
+   } else {
+      total += t.JJ1 ;
+      lastAx = t.colAx ;
+   }
+   return total ;
+}
+}
+
+// The most a stage can cost (one column per present group, the column
+// turns not counted) over every nonempty set of groups present, as a
+// gain over all groups present.  The cost splits at the opaque groups
+// present: the first interface, one interface between each consecutive
+// pair (transparent groups between only choose which table applies, at
+// no cost of their own, so the larger allowed one is taken), the last
+// interface, and each opaque group's block less its column.  A dynamic
+// program over the opaque groups in Gray order gives the maximum.  A
+// jump from group i to j is never needed when its interface is at most
+// what the walk through every group between costs (that walk is a
+// valid set too), and that walk's cost grows with j when each group
+// adds a nonnegative amount to it (checked), so the scan from i stops
+// once that cost reaches the largest interface.
+namespace {
+double stageMaxGain(const BandTab &b, const StageTab &t) {
+   int w = b.w ;
+   size_t G = (size_t)1 << w ;
+   std::vector<unsigned> op ;          // opaque patterns, Gray order
+   std::vector<long> tcnt(1, 0) ;      // transparent groups before op[i]
+   long tseen = 0 ;
+   for (size_t u=0; u<G; u++) {
+      unsigned p = grayPattern((unsigned)u) ;
+      if (t.trans[__builtin_popcount(p)]) {
+         tseen++ ;
+         continue ;
+      }
+      op.push_back(p) ;
+      tcnt.push_back(tseen) ;
+   }
+   // tcnt[i + 1] = transparent groups before op[i]; tseen = all of them
+   size_t m = op.size() ;
+   auto K = [&](size_t i) { return __builtin_popcount(op[i]) ; } ;
+   auto ob = [&](size_t i) { return t.Ob[K(i)] - 1 ; } ;
+   auto Tf = [&](size_t i, size_t j, int f) {
+      unsigned a = op[i], c = op[j] ;
+      return t.T[f][b.ti(__builtin_popcount(a & c), __builtin_popcount(a & ~c),
+                         __builtin_popcount(c & ~a))] ;
+   } ;
+   // transparent between op[i] and op[j] (i < j)?
+   auto tb = [&](size_t i, size_t j) { return tcnt[j + 1] > tcnt[i + 1] ; } ;
+   auto Tbest = [&](size_t i, size_t j) {
+      double v = Tf(i, j, 0) ;
+      if (tb(i, j))
+         v = std::max(v, Tf(i, j, 1)) ;
+      return v ;
+   } ;
+   // all groups present
+   if (m == 0)
+      return 0 ;   // only transparent groups: one cost, no choice
+   double full = t.IJ[tcnt[1] > 0][K(0)] + ob(0) ;
+   std::vector<double> inc(m, 0) ;     // inc[j]: walk cost added by op[j]
+   for (size_t j=1; j<m; j++) {
+      inc[j] = Tf(j - 1, j, tb(j - 1, j)) + ob(j) ;
+      full += inc[j] ;
+   }
+   bool tAfter = tseen > tcnt[m] ;
+   full += t.IE[tAfter][K(m - 1)] ;
+   // the largest interface of any kind (for stopping the scans)
+   double Tmax = -1e300, IJmax = -1e300 ;
+   for (int f=0; f<2; f++) {
+      for (double v : t.T[f])
+         Tmax = std::max(Tmax, v) ;
+      for (int k=0; k<=w; k++)
+         if (!t.trans[k])
+            IJmax = std::max(IJmax, t.IJ[f][k]) ;
+   }
+   for (size_t j=1; j<m; j++)
+      if (inc[j] < 0)
+         error("! worst-case band bound: a group lowers the full walk "
+               "(the scan cannot stop early)") ;
+   // best[j]: the most a set whose last opaque group is op[j] costs, up
+   // to and including op[j]'s block
+   std::vector<double> best(m, -1e300) ;
+   // jumps from the start: the walk through every earlier group costs
+   // pre[j] = full cost up to op[j] with op[j]'s own block excluded
+   {
+      double walk = t.IJ[tcnt[1] > 0][K(0)] ;  // into op[0]
+      for (size_t j=0; j<m; j++) {
+         if (j > 0)
+            walk += ob(j - 1) + Tf(j - 1, j, tb(j - 1, j)) ;
+         double v = t.IJ[0][K(j)] ;
+         if (tcnt[j + 1] > 0)
+            v = std::max(v, t.IJ[1][K(j)]) ;
+         best[j] = std::max(best[j], std::max(v, walk) + ob(j)) ;
+         if (j > 0 && walk >= IJmax)
+            break ;
+      }
+      // past the break the walk dominates: best[j] >= the walk itself,
+      // which the jumps between groups below carry forward
+   }
+   for (size_t i=0; i<m; i++) {
+      if (best[i] <= -1e299)
+         continue ;
+      double walk = 0 ;   // the walk from op[i] into op[j], blocks between
+      for (size_t j=i+1; j<m; j++) {
+         walk += (j > i + 1 ? ob(j - 1) : 0) + Tf(j - 1, j, tb(j - 1, j)) ;
+         double v = std::max(Tbest(i, j), j == i + 1 ? -1e300 : walk) ;
+         best[j] = std::max(best[j], best[i] + v + ob(j)) ;
+         if (j > i + 1 && walk >= Tmax)
+            break ;
+      }
+   }
+   double most = -1e300 ;
+   for (size_t j=0; j<m; j++) {
+      double v = t.IE[0][K(j)] ;
+      if (tseen > tcnt[j + 1])
+         v = std::max(v, t.IE[1][K(j)]) ;
+      most = std::max(most, best[j] + v) ;
+   }
+   if (tseen > 0)
+      most = std::max(most, t.JJ1) ;   // only transparent groups present
+   if (most < full - 1e-9)
+      error("! worst-case band bound: the maximum is below the full walk") ;
+   return most - full ;
+}
+
+// Per stage gains for (chain, w), cached.
+const std::vector<double> &stageGains(Chain &chain, int w) {
+   static std::map<std::pair<Chain *, int>, std::vector<double>> cache ;
+   auto key = std::make_pair(&chain, w) ;
+   auto it = cache.find(key) ;
+   if (it != cache.end())
+      return it->second ;
+   const BandTab &b = bandTab(chain, w) ;
+   std::vector<double> g ;
+   for (auto &t : b.st)
+      g.push_back(stageMaxGain(b, t)) ;
+   return cache[key] = g ;
+}
+}
+
+double worstAllBandMoves(Chain &chain, int w, ll D, int odd) {
+   if (w > 22)
+      return -1 ;
+   double ap = allPatternsBandMoves(chain, w, D, odd) ;
+   if (ap < 0)
+      return -1 ;
+   for (double g : stageGains(chain, w))
+      ap += g ;
+   return ap ;
+}
+
+double allPatternsBandMoves(Chain &chain, int w, ll D, int odd) {
+   double cols = 2.0 * (double)D + (odd ? 1 : 0) ;
+   if (w > 30 || cols < std::ldexp(1.0, w))
+      return -1 ;
+   const BandTab &b = bandTab(chain, w) ;
+   size_t L = b.st.size() ;
+   double total = b.joints ;
+   std::vector<int> fa(L), la(L) ;
+   for (size_t s=0; s<L; s++)
+      total += stageAll(b, b.st[s], fa[s], la[s]) +
+               (cols - std::ldexp(1.0, w)) ;
+   // runs merging across a joint that is a single run (left out of the
+   // split): at most 2 a layer on its axis, as in expectedBandMoves
+   for (size_t s=1; s<L; s++) {
+      int ax = b.jointAx[s] ;
+      if (ax >= 0 && la[s-1] == ax && fa[s] == ax)
+         total += 2.0 * (cols + w + 2) ;
+   }
+   return total ;
+}
+
+void bandJointInfo(Chain &chain, int w) {
+   const BandTab &b = bandTab(chain, w) ;
+   size_t L = b.st.size() ;
+   int nj = 0 ;
+   for (size_t s=1; s<L; s++)
+      if (b.jointAx[s] >= 0) {
+         nj++ ;
+         auto &t0 = b.st[s-1], &t1 = b.st[s] ;
+         printf("  joint %zu axis %d; stage %zu col axis %d trans", s,
+                b.jointAx[s], s - 1, t0.colAx) ;
+         for (int k=0; k<=w; k++) printf("%d", (int)t0.trans[k]) ;
+         printf(" endAx") ;
+         for (int k=0; k<=w; k++) printf(" %d", t0.endAx[k]) ;
+         printf("; stage %zu col axis %d startAx", s, t1.colAx) ;
+         for (int k=0; k<=w; k++) printf(" %d", t1.startAx[k]) ;
+         printf("\n") ;
+      }
+   int ts = 0 ;
+   for (auto &t : b.st)
+      for (int k=0; k<=w; k++) ts += t.trans[k] ;
+   printf("w %d: %d single-run joints, %d transparent (stage, size) classes\n", w, nj, ts) ;
+}
+
+int checkAllPatterns(Chain &chain, int w, int trials, double *worstGain) {
+   // Per stage: the cached Gray walk agrees with the direct one, and no
+   // set of groups (all sets for w <= 4, else every prefix of `trials`
+   // random removal orders) gains more over all groups present than the
+   // dynamic program's maximum for that stage.
+   const BandTab &b = bandTab(chain, w) ;
+   const std::vector<double> &dp = stageGains(chain, w) ;
+   size_t G = (size_t)1 << w ;
+   std::mt19937_64 rr(4242 + w) ;
+   int bad = 0 ;
+   double gainMax = -1e300 ;
+   for (size_t s=0; s<b.st.size(); s++) {
+      auto &t = b.st[s] ;
+      int fa, la, fa2, la2 ;
+      double full = stageWalk(b, t, nullptr, fa, la) ;
+      double full2 = stageAll(b, t, fa2, la2) ;
+      if (std::fabs(full - full2) > 1e-6 || fa != fa2 || la != la2)
+         bad++ ;
+      auto cost = [&](const std::vector<char> &pr) {
+         size_t n = 0 ;
+         for (char c : pr)
+            n += c ;
+         return stageWalk(b, t, &pr, fa, la) + (double)(G - n) ;
+      } ;
+      double stageMax = 0 ;
+      std::vector<char> pr(G) ;
+      if (w <= 4) {
+         for (size_t m=1; m<((size_t)1 << G); m++) {
+            for (size_t g=0; g<G; g++)
+               pr[g] = (char)(m >> g & 1) ;
+            stageMax = std::max(stageMax, cost(pr) - full) ;
+         }
+      } else
+         for (int tr=0; tr<trials; tr++) {
+            std::fill(pr.begin(), pr.end(), 1) ;
+            std::vector<size_t> ord(G) ;
+            for (size_t g=0; g<G; g++)
+               ord[g] = g ;
+            std::shuffle(ord.begin(), ord.end(), rr) ;
+            for (size_t i=0; i+1<G; i++) {
+               pr[ord[i]] = 0 ;
+               stageMax = std::max(stageMax, cost(pr) - full) ;
+            }
+         }
+      if (stageMax > dp[s] + 1e-9)
+         bad++ ;
+      if (w <= 4 && std::fabs(stageMax - dp[s]) > 1e-9)
+         bad++ ;   // exhaustive: the maximum must be met exactly
+      gainMax = std::max(gainMax, stageMax) ;
+   }
+   if (worstGain)
+      *worstGain = gainMax ;
+   return bad ;
+}
+
 // ------------------------------------------------ the planner's table
 
 // Grid: exact for D <= GRID0; above, D_j = round(GRID0 2^(j / 8)),

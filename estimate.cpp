@@ -280,6 +280,11 @@ double modelOverhead(Chain &chain, int w, ll D, bool odd, bool worst) {
 
 // ------------------------------------------------ proven worst case
 //
+// Bands with at least as many columns as row patterns (2D + [odd] >=
+// 2^w, nearly all of them at large n): the merged count of the stage
+// walk itself, exact for every set of groups present (bandmath.h,
+// worstAllBandMoves), maximized over those sets.  Narrower bands:
+//
 // Merged counts never exceed raw counts (each move changes the merged
 // count by at most +1), so the worst case is bounded by raw counts.
 // The raw count of a stage is exact given which row-pattern groups
@@ -355,6 +360,17 @@ const std::vector<StageCounts> &stageCounts(Chain &chain) {
 double worstBandMoves(Chain &chain, int w, ll D, bool odd) {
    if (D == 0)
       return 0 ;
+   // At least as many columns as row patterns (2D + [odd] >= 2^w): the
+   // merged count of the walk with every pattern present, plus the most
+   // that leaving groups out can add, an exact maximum over the sets of
+   // groups present (bandmath: worstAllBandMoves).  Narrower rectangles
+   // keep the raw-count bound below.  REFSOLVE_OLDWORST=1: the raw
+   // bound everywhere (for comparison).
+   if (!getenv("REFSOLVE_OLDWORST")) {
+      double wb = worstAllBandMoves(chain, w, D, odd) ;
+      if (wb >= 0)
+         return wb ;
+   }
    std::vector<double> binom(w + 1, 1) ;
    for (int k=1; k<=w; k++)
       binom[k] = binom[k-1] * (w - k + 1) / k ;

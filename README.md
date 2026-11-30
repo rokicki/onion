@@ -242,7 +242,7 @@ replayed on an independent sticker simulator (`stickercube.cpp`).
 | `solve` | the whole solve, and the self-test |
 | `estimate` | move counts for any n without solving |
 | `main.cpp` | options |
-| `tools/` | `bandcheck` (estimator formula against the executor), `stagedump` (a stage's effect); `make tools`.  `lcmeasure` (average moves per orbit of every leftover, certified and gullicube solver): `make CERT=1 GULLI=1 tools/lcmeasure` |
+| `tools/` | `bandcheck` (estimator formula against the executor), `stagedump` (a stage's effect), `allpat` (the worst-case band bound against brute force); `make tools`.  `lcmeasure` (average moves per orbit of every leftover, certified and gullicube solver): `make CERT=1 GULLI=1 tools/lcmeasure` |
 | `nets/` | the stage nets and chains (all loaded by default; cheapest `nets/hg5s150.chain`: hg5 with the 17-stage xx0011 net from search s150, 1-2% under hg5 at every n) |
 
 ## Estimates
@@ -256,8 +256,24 @@ replayed on an independent sticker simulator (`stickercube.cpp`).
   the planners' bit probabilities.  It matches the executor move for
   move except when some stage has a single group (tiny D w; a move or
   two).  Leftovers, wings and corners use sampled per-orbit costs.
-* Worst case (`-w`): a proven upper bound on the raw (hence merged)
-  moves, checked against every self-test solve.
+* Worst case (`-w`): a proven upper bound.  A band with at least as
+  many columns as row patterns (2D + [odd] >= 2^w; nearly every band at
+  large n) is charged the merged count of its stage walk with every
+  pattern present (fixed Gray order: from one group to the next only
+  the changed rows turn), from the same exact split as the average
+  case, plus the most that leaving groups out can add: an exact
+  maximum over the sets of groups present, by a dynamic program along
+  the Gray order (`tools/allpat` checks it against every set for
+  w <= 4 and random sets up to w = 10, on every chain; at most a few
+  hundred moves a stage at w = 14).  Runs merging across a joint only
+  lower the count, so the split is an upper bound.  Narrower bands keep
+  the raw-count bound (each group's full setup and undo).  Until
+  2026-11-30 every band used the raw bound, which ignores the Gray
+  cancellation and charged 2.4x (w 4) to 6.5x (w 13) the real overhead,
+  so the worst-case plans kept bands at width 9 or less
+  (`REFSOLVE_OLDWORST=1` restores it).  Worst case / average, whole
+  solve: n = 1024 1.114 (was 1.414), 4096 1.063 (1.347), 32768 1.026
+  (1.277), 65536 1.020 (1.260), 262144 1.015 (1.235).
 * The bands are laid out by dynamic programming (a chain per band; the
   default, `-B dp`) or by a greedy rule (`-g` / `-B greedy`); plans
   print as width x count runs from the centre out.

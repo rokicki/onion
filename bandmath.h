@@ -78,3 +78,24 @@ int checkBandMath(Chain &chain, int w, ll D, int odd, int trials) ;
 // that a cubic in log D through grid points 2^(1/8) apart (error well
 // under a move); grid values are computed when needed and kept for the run.
 double plannedBandMoves(Chain &chain, int w, ll D, int odd) ;
+
+// Merged moves of a band with every row pattern present (the worst
+// case once 2D + [odd] >= 2^w; -1 below that or past w = 30): the
+// fixed Gray walk, exactly, 2 D L column turns included.
+double allPatternsBandMoves(Chain &chain, int w, ll D, int odd) ;
+
+// Proven worst case of a band once 2D + [odd] >= 2^w (-1 otherwise, or
+// past w = 22): allPatternsBandMoves plus, per stage, the most that
+// leaving groups out can add (an exact maximum over the sets of groups
+// present, by a dynamic program along the Gray order).
+double worstAllBandMoves(Chain &chain, int w, ll D, int odd) ;
+
+// Check, on the band tables, that leaving groups out never costs more
+// than every group present (same number of columns): all subsets for
+// w <= 4, else `trials` random removal orders per stage (every prefix).
+// Returns the number of violations; worstGain gets the largest
+// (cost with fewer groups - cost with all), which should be <= 0.
+int checkAllPatterns(Chain &chain, int w, int trials,
+                     double *worstGain = nullptr) ;
+
+void bandJointInfo(Chain &chain, int w) ;   // diagnostics
