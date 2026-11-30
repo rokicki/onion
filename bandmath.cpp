@@ -1751,6 +1751,58 @@ double stageWalk(const BandTab &b, const StageTab &t,
 }
 
 // The same with every group present, from the cached walk counts.
+// The walk counts with every group present when at most the empty
+// pattern is transparent, without visiting the 2^w patterns: in the
+// reflected Gray code G_w = 0 G_{w-1}, 1 rev(G_{w-1}) each step turns one
+// bit on or off, so the steps are counted by (weight before, direction):
+// those of G_{w-1}, the middle step (weight 1 -> 2), and each step of
+// G_{w-1} reversed with a 1 in front (weight k -> k + d becomes
+// k + d + 1 -> k + 1).  The empty pattern is first; the last pattern,
+// 10...0, has weight 1.
+const Walk &grayWalkCounts(const BandTab &b, bool trans0) {
+   static std::map<std::pair<int, bool>, Walk> cache ;
+   auto key = std::make_pair(b.w, trans0) ;
+   auto it = cache.find(key) ;
+   if (it != cache.end())
+      return it->second ;
+   Walk &wk = cache[key] ;
+   int w = b.w ;
+   // up[k] / dn[k]: steps from weight k turning a bit on / off
+   std::vector<double> up(w + 2, 0), dn(w + 2, 0) ;
+   up[0] = 1 ;   // G_1: 0 -> 1
+   for (int m=2; m<=w; m++) {
+      std::vector<double> u2 = up, d2 = dn ;
+      u2[1] += 1 ;                               // the middle step
+      for (int k=0; k<=m; k++) {
+         if (up[k] != 0)                          // k -> k+1 reversed
+            d2[k + 2] += up[k] ;                  // k+2 -> k+1
+         if (k >= 1 && dn[k] != 0)                // k -> k-1 reversed
+            u2[k] += dn[k] ;                      // k -> k+1
+      }
+      up.swap(u2) ;
+      dn.swap(d2) ;
+   }
+   size_t TS = (size_t)(w + 1) * (w + 1) * (w + 1) ;
+   wk.cnt[0].assign(TS, 0) ;
+   wk.cnt[1].assign(TS, 0) ;
+   for (int k=0; k<=w; k++) {
+      double u = up[k] ;
+      if (k == 0 && trans0)
+         u -= 1 ;   // the step out of the transparent empty pattern
+      if (u != 0 && k + 1 <= w)
+         wk.cnt[0][b.ti(k, 0, 1)] += u ;
+      if (k >= 1 && dn[k] != 0)
+         wk.cnt[0][b.ti(k - 1, 1, 0)] += dn[k] ;
+   }
+   wk.firstK = trans0 ? (w >= 1 ? 1 : -1) : 0 ;
+   wk.firstF = trans0 ? 1 : 0 ;
+   wk.lastK = w >= 1 ? 1 : 0 ;
+   wk.lastF = 0 ;
+   if (trans0 && w == 0)
+      wk.lastK = -1 ;
+   return wk ;
+}
+
 double stageAll(const BandTab &b, const StageTab &t, int &firstAx,
                 int &lastAx) {
    int w = b.w ;
@@ -1758,7 +1810,10 @@ double stageAll(const BandTab &b, const StageTab &t, int &firstAx,
    for (int k=0; k<=w; k++)
       if (t.trans[k])
          trans |= 1u << k ;
-   const Walk &wk = walkCounts(b, keep, trans) ;
+   static const bool direct = getenv("REFSOLVE_WALKDIRECT") != nullptr ;
+   const Walk &wk = (trans & ~1u) == 0 && !direct
+                    ? grayWalkCounts(b, trans != 0)
+                    : walkCounts(b, keep, trans) ;
    double total = 0, binom = 1 ;
    for (int k=0; k<=w; k++) {
       total += binom * t.Ob[k] ;
@@ -1913,15 +1968,260 @@ const std::vector<double> &stageGains(Chain &chain, int w) {
 }
 }
 
+namespace {
+// An upper bound on stageMaxGain without visiting the 2^w groups (wide
+// bands).  The gain of a set of groups is a sum over its gaps (from one
+// present opaque group to the next, and from the start / to the end),
+// each gap's gain G(i, j) = its interface - the full walk from op[i] to
+// op[j]; gaps start at distinct groups, so the gain is at most
+//     sum over i of max(0, max_j G(i, j))  (+ start and end terms).
+// G(i, j) <= 0 once the walk reaches the largest interface (the walk
+// only grows), so only j within a short window of i matter, and there
+// the patterns differ from op[i] only in its low B bits and at most one
+// higher bit (the step carrying into bit B).  So G depends only on the
+// low B bits of the pattern, the weight of the rest, and the value of
+// that one higher bit (both values are tried: a bound).  Counting the
+// patterns by low bits and weight gives the sum.  Start and end
+// windows are walked explicitly.  Needs only the empty pattern
+// transparent (else -1).
+std::map<unsigned, double> *gainDebug = nullptr ;
+double stageGainBound(const BandTab &b, const StageTab &t) {
+   int w = b.w ;
+   for (int k=1; k<=w; k++)
+      if (t.trans[k])
+         return -1 ;
+   const int B = std::min(w, 7) ;
+   const unsigned LM = (1u << B) - 1 ;
+   double Tmax = -1e300, IJmax = -1e300, IEmax = -1e300 ;
+   for (double v : t.T[0])
+      Tmax = std::max(Tmax, v) ;
+   for (int f=0; f<2; f++)
+      for (int k=0; k<=w; k++)
+         if (!t.trans[k]) {
+            IJmax = std::max(IJmax, t.IJ[f][k]) ;
+            IEmax = std::max(IEmax, t.IE[f][k]) ;
+         }
+   auto ob = [&](int k) { return t.Ob[k] - 1 ; } ;
+   auto T0 = [&](int both, int gOnly, int hOnly) {
+      return t.T[0][b.ti(both, gOnly, hOnly)] ;
+   } ;
+   // every Gray step (one row turned on or off, then the block) adds a
+   // nonnegative amount to the walk, so a window can stop at Tmax
+   for (int k=0; k<=w; k++) {
+      if (k + 1 <= w && T0(k, 0, 1) + ob(k + 1) < 0)
+         error("! worst-case class bound: a step lowers the walk") ;
+      if (k >= 1 && T0(k - 1, 1, 0) + ob(k - 1) < 0)
+         error("! worst-case class bound: a step lowers the walk") ;
+   }
+   // a pattern in a window: low B bits, the one higher bit X, and the
+   // weight of the other higher bits (the same throughout a window)
+   struct P { unsigned lo ; int x ; } ;
+   int other = 0 ;   // the higher bits other than X set (in every pattern of a window)
+   auto rel = [&](const P &g, const P &h, int &both, int &go, int &ho) {
+      both = __builtin_popcount(g.lo & h.lo) + (g.x & h.x) + other ;
+      go = __builtin_popcount(g.lo & ~h.lo) + (g.x & !h.x) ;
+      ho = __builtin_popcount(h.lo & ~g.lo) + (h.x & !g.x) ;
+   } ;
+   double total = 0 ;
+   std::vector<double> binom(w - B + 2, 0) ;
+   binom[0] = 1 ;
+   for (int i=1; i<=w-B; i++)
+      for (int j=i; j>=1; j--)
+         binom[j] += binom[j-1] ;
+   for (unsigned plo=0; plo<=LM; plo++)
+      for (int hw=0; hw<=w-B; hw++) {
+         double best = 0 ;
+         for (int v=0; v<2; v++) {
+            // X is one of the higher bits: v = 1 needs hw >= 1, and it
+            // is counted in hw; v = 0 needs a zero higher bit
+            // (w == B: no higher bits, X absent; v = 0 only)
+            if (w == B ? v == 1
+                       : (v == 1 && hw < 1) || (v == 0 && hw > w - B - 1))
+               continue ;
+            other = hw - v ;
+            // Gray rank of the low part: u's low B bits and its bit B
+            // (= the parity of the higher pattern bits)
+            unsigned uB = (unsigned)(hw & 1) ;
+            unsigned u = uB << B, carry = uB ;
+            for (int j=B-1; j>=0; j--) {
+               unsigned bit = ((plo >> j) & 1) ^ carry ;
+               u |= bit << j ;
+               carry = bit ;
+            }
+            std::vector<P> win(1, P{plo, v}) ;
+            bool flipped = false ;
+            unsigned uu = u ;
+            double walk = 0 ;
+            for (int s=1; ; s++) {
+               uu++ ;
+               P nx = win.back() ;
+               if ((uu & LM) == 0) {     // the carry: the higher bit X
+                  if (w == B)
+                     break ;              // past the end of the code
+                  if (flipped)
+                     error("! worst-case class bound: window too long") ;
+                  flipped = true ;
+                  nx.x ^= 1 ;
+               } else
+                  nx.lo ^= 1u << __builtin_ctz(uu & LM) ;
+               win.push_back(nx) ;
+               size_t j = win.size() - 1 ;
+               auto K = [&](const P &p) {
+                  return __builtin_popcount(p.lo) + p.x + other ;
+               } ;
+               int bo, go, ho ;
+               rel(win[j-1], win[j], bo, go, ho) ;
+               double step = T0(bo, go, ho) ;
+               if (j >= 2)
+                  walk += ob(K(win[j-1])) ;
+               walk += step ;
+               if (j >= 2) {
+                  rel(win[0], win[j], bo, go, ho) ;
+                  best = std::max(best, T0(bo, go, ho) - walk) ;
+                  if (walk >= Tmax)
+                     break ;
+               }
+               if (s > (int)LM)
+                  error("! worst-case class bound: window too long") ;
+            }
+         }
+         total += binom[hw] * best ;
+         if (gainDebug)
+            (*gainDebug)[(plo << 8) | hw] = best ;
+      }
+   // start and end windows, explicitly (patterns of the first and last
+   // positions): the start / end interface against the full walk
+   size_t G = (size_t)1 << w ;
+   auto K = [&](unsigned p) { return __builtin_popcount(p) ; } ;
+   {
+      bool tr0 = t.trans[0] ;
+      size_t u0 = tr0 ? 1 : 0 ;               // first opaque position
+      unsigned p0 = grayPattern((unsigned)u0) ;
+      double walk = t.IJ[tr0][K(p0)] ;        // into op[0]
+      double best = 0 ;
+      unsigned prev = p0 ;
+      for (size_t u=u0+1; u<G; u++) {
+         unsigned p = grayPattern((unsigned)u) ;
+         walk += ob(K(prev)) + T0(K(prev & p), K(prev & ~p), K(p & ~prev)) ;
+         double v = t.IJ[0][K(p)] ;
+         if (tr0)
+            v = std::max(v, t.IJ[1][K(p)]) ;
+         best = std::max(best, v - walk) ;
+         prev = p ;
+         if (walk >= IJmax)
+            break ;
+      }
+      total += best ;
+   }
+   {
+      // from op[i] straight to the end, against the walk to the end
+      double best = 0, walk = t.IE[0][K(grayPattern((unsigned)(G - 1)))] ;
+      unsigned next = grayPattern((unsigned)(G - 1)) ;
+      for (size_t u=G-1; u>=1; u--) {
+         unsigned p = grayPattern((unsigned)(u - 1)) ;
+         if (t.trans[K(p)])
+            break ;
+         walk += ob(K(next)) + T0(K(p & next), K(p & ~next), K(next & ~p)) ;
+         best = std::max(best, t.IE[0][K(p)] - walk) ;
+         next = p ;
+         if (walk >= IEmax)
+            break ;
+      }
+      total += best ;
+   }
+   return total ;
+}
+
+// The same bound by visiting every group (for checking the classes).
+double stageGainBoundDirect(const BandTab &b, const StageTab &t) {
+   int w = b.w ;
+   size_t G = (size_t)1 << w ;
+   double Tmax = -1e300 ;
+   for (double v : t.T[0])
+      Tmax = std::max(Tmax, v) ;
+   auto ob = [&](int k) { return t.Ob[k] - 1 ; } ;
+   auto K = [&](unsigned p) { return __builtin_popcount(p) ; } ;
+   auto T0 = [&](unsigned a, unsigned c) {
+      return t.T[0][b.ti(K(a & c), K(a & ~c), K(c & ~a))] ;
+   } ;
+   double total = 0 ;
+   for (size_t i=(t.trans[0] ? 1 : 0); i<G; i++) {
+      unsigned pi = grayPattern((unsigned)i), prev = pi ;
+      double walk = 0, best = 0 ;
+      for (size_t j=i+1; j<G; j++) {
+         unsigned p = grayPattern((unsigned)j) ;
+         if (j >= i + 2)
+            walk += ob(K(prev)) ;
+         walk += T0(prev, p) ;
+         if (j >= i + 2) {
+            best = std::max(best, T0(pi, p) - walk) ;
+            if (walk >= Tmax)
+               break ;
+         }
+         prev = p ;
+      }
+      total += best ;
+      if (gainDebug) {
+         unsigned key = ((pi & 127) << 8) | K(pi >> 7) ;
+         auto it = gainDebug->find(key) ;
+         if (it == gainDebug->end() || it->second < best - 1e-9)
+            fprintf(stderr, "group %zu pattern %x: %.1f, class %.1f\n", i, pi, best,
+                    it == gainDebug->end() ? -1.0 : it->second) ;
+      }
+   }
+   return total ;
+}
+
+const std::vector<double> &stageGainBounds(Chain &chain, int w) {
+   static std::map<std::pair<Chain *, int>, std::vector<double>> cache ;
+   auto key = std::make_pair(&chain, w) ;
+   auto it = cache.find(key) ;
+   if (it != cache.end())
+      return it->second ;
+   const BandTab &b = bandTab(chain, w) ;
+   std::vector<double> g ;
+   for (auto &t : b.st)
+      g.push_back(stageGainBound(b, t)) ;
+   return cache[key] = g ;
+}
+}
+
 double worstAllBandMoves(Chain &chain, int w, ll D, int odd) {
-   if (w > 22)
+   if (w > 30)
       return -1 ;
    double ap = allPatternsBandMoves(chain, w, D, odd) ;
    if (ap < 0)
       return -1 ;
-   for (double g : stageGains(chain, w))
-      ap += g ;
+   // exact maximum up to w = 22 (2^w a stage), the class bound above
+   if (w <= 22) {
+      for (double g : stageGains(chain, w))
+         ap += g ;
+   } else
+      for (double g : stageGainBounds(chain, w)) {
+         if (g < 0)
+            return -1 ;
+         ap += g ;
+      }
    return ap ;
+}
+
+void compareGainBounds(Chain &chain, int w, double &exact, double &bound) {
+   exact = bound = 0 ;
+   const auto &e = stageGains(chain, w), &c = stageGainBounds(chain, w) ;
+   const BandTab &b = bandTab(chain, w) ;
+   for (size_t s=0; s<e.size(); s++) {
+      exact += e[s] ;
+      bound += c[s] ;
+      if (c[s] < e[s] - 1e-9) {
+         std::map<unsigned, double> dbg ;
+         gainDebug = &dbg ;
+         stageGainBound(b, b.st[s]) ;
+         fprintf(stderr, "stage %zu: exact %.1f class %.1f middle gaps by groups %.1f\n",
+                 s, e[s], c[s], stageGainBoundDirect(b, b.st[s])) ;
+         gainDebug = nullptr ;
+         error("! class bound below the exact maximum") ;
+      }
+   }
 }
 
 double allPatternsBandMoves(Chain &chain, int w, ll D, int odd) {

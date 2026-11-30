@@ -81,14 +81,20 @@ double plannedBandMoves(Chain &chain, int w, ll D, int odd) ;
 
 // Merged moves of a band with every row pattern present (the worst
 // case once 2D + [odd] >= 2^w; -1 below that or past w = 30): the
-// fixed Gray walk, exactly, 2 D L column turns included.
+// fixed Gray walk, exactly, 2 D L column turns included (its step
+// counts in closed form when only the empty pattern is transparent;
+// REFSOLVE_WALKDIRECT=1 walks the 2^w patterns instead, for checking).
 double allPatternsBandMoves(Chain &chain, int w, ll D, int odd) ;
 
 // Proven worst case of a band once 2D + [odd] >= 2^w (-1 otherwise, or
-// past w = 22): allPatternsBandMoves plus, per stage, the most that
-// leaving groups out can add (an exact maximum over the sets of groups
-// present, by a dynamic program along the Gray order).
+// past w = 30): allPatternsBandMoves plus, per stage, the most that
+// leaving groups out can add: up to w = 22 an exact maximum over the
+// sets of groups present (a dynamic program along the Gray order),
+// beyond that an upper bound on it by classes of patterns.
+// compareGainBounds: both, summed over the stages (the bound must be at
+// least the exact value; checked).
 double worstAllBandMoves(Chain &chain, int w, ll D, int odd) ;
+void compareGainBounds(Chain &chain, int w, double &exact, double &bound) ;
 
 // Check, on the band tables, that leaving groups out never costs more
 // than every group present (same number of columns): all subsets for
