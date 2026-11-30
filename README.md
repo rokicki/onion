@@ -110,6 +110,23 @@ P k(k-1)/2 + (D + W) k + 30 for even n and P k(k-1)/2 + (D + M + W) k
 band (n = 137 odd, ~136 even), and is lower beyond (n = 201: -11,895;
 n = 511: -578,079).
 
+The certified x-centre, middle-line and wing solvers are used in
+average mode too, because they are also the cheapest on average
+(`tools/lcmeasure`, 2000 random orbits each):
+
+| orbit | 3-cycle beam (-L 4) | -L 64 | certified |
+|---|---|---|---|
+| x-centre (d, d) | 64.7 | 61.7 | 36.0 |
+| middle line (r, mid) | 63.0 | 60.3 | 31.8 |
+| wing, 1-64 orbits | 98-94 (plain library) | | 67-64 (with the lines) |
+
+The certified pairs average 65.1 moves a mirror pair (the 3-cycle pair
+beam: 103.5 at -Lp 1, 95.9 at -Lp 4), but they serve only the inner
+subcube: their lines keep the orbits of shallower depths, not deeper
+ones, so in a band they would undo the onion's solved hooks.  With
+gullicube (below) the inner subcube is gullicube's in average mode.
+The run header names the solver used for each kind of orbit.
+
 The first run rebuilds the stage tables from the small certificates,
 single-threaded (x-centre tables about 10 minutes, mid tables about
 40 minutes (114M positions), the four pair
@@ -117,7 +134,7 @@ tables longer, about 1.6 GB on disk), cached in `~/.cache/refsolve`
 (or `-Cc dir`); later runs load them.  Without CERT=1 none of this is
 compiled, and a plain build rejects `-C`.
 
-## Optional: gullicube's centre solver for the inner subcube
+## Optional: gullicube's centre solver (inner subcube and band squares)
 
     make clean ; make GULLI=1          # fetches gullicube into ext/gullicube
     ./refsolve 128                     # uses ext/gullicube/data by default
@@ -143,6 +160,18 @@ orbit beyond) and cached.  It has no
 proven bound, so worst-case plans do not use it.  Measured (DP
 layout): n = 64 26,945 moves (plain 45,725), n = 128 101,268 (138,775).
 
+In average mode gullicube also solves each band's same-band square (the
+w(w-1)/2 mirror pairs and w x-centres of depths lo..hi, and the middle
+line when the onion left it): a (2w+2)-cube, at 27-30 moves an orbit
+against about 52 for the 3-cycle leftovers (with the certified
+x-centres), so every band uses it (w = 1: 30.5 against 36.0).  The
+planner compares the two expected costs per band (`-Iq 0`: leftovers
+only).  Its centre algorithms keep every other orbit, deeper and
+shallower; checked by replayed solves.  Solves (moves, default against
+`-Iq 0`): n = 256 352,733 / 361,142; n = 257 355,925 / 361,267;
+n = 1024 3,859,219 / 3,915,424.  Estimates: -1.6% at n = 256, -1.4% at
+1024, -0.7% at 4096, -0.1% at 65536.
+
 ## Solve order
 
 1. **Wing parity.**  Each wing orbit with an odd permutation gets one
@@ -161,8 +190,9 @@ layout): n = 64 26,945 moves (plain 45,725), n = 128 101,268 (138,775).
    phase planners on those menus reach every state).  This costs
    almost nothing beyond a few more groups (-Lm 0: the old way, by
    leftovers; the innermost band, with no deep layers, always uses
-   leftovers).  Then the same-band orbits are solved by pure 3-cycles
-   (`leftover.cpp`): fewest
+   leftovers).  Then the same-band orbits are solved: in average mode
+   with gullicube, by gullicube as a (2w+2)-cube (above); otherwise by
+   pure 3-cycles (`leftover.cpp`): fewest
    3-cycles for the colours, then a beam (-L, default 4) over their
    order and realisations so that setups cancel (about 63 merged moves
    an orbit).  Mirror orbits (r, c) and (c, r) are planned together
@@ -208,11 +238,11 @@ replayed on an independent sticker simulator (`stickercube.cpp`).
 | `corners`, `wings` | the 3x3x3 part and the wings |
 | `inner.h` | the inner-subcube solver interface |
 | `cert`, `certobl`, `certcommon.h` | optional (make CERT=1): certified x-centre, wing and oblique pair stages |
-| `gulli` | optional (make GULLI=1): gullicube's centre solver as the inner solver |
+| `gulli` | optional (make GULLI=1): gullicube's centre solver for the inner subcube and band squares |
 | `solve` | the whole solve, and the self-test |
 | `estimate` | move counts for any n without solving |
 | `main.cpp` | options |
-| `tools/` | `bandcheck` (estimator formula against the executor), `stagedump` (a stage's effect); `make tools` |
+| `tools/` | `bandcheck` (estimator formula against the executor), `stagedump` (a stage's effect); `make tools`.  `lcmeasure` (average moves per orbit of every leftover, certified and gullicube solver): `make CERT=1 GULLI=1 tools/lcmeasure` |
 | `nets/` | the stage nets and chains (all loaded by default; cheapest `nets/hg5s150.chain`: hg5 with the 17-stage xx0011 net from search s150, 1-2% under hg5 at every n) |
 
 ## Estimates

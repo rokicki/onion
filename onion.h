@@ -36,6 +36,11 @@ struct OnionOptions {
    InnerSolver *inner = nullptr ;
    // for worst-case plans (a proven bound), if not inner
    InnerSolver *innerWorst = nullptr ;   // the inner subcube (default: leftovers)
+   // average mode: each band's same-band square (its mirror pairs and
+   // x-centres, and the middle line when the onion leaves it) solved as
+   // a (2w+2)-cube by this solver when its expected cost is lower than
+   // the leftover solvers' (gullicube; -Iq 0: never)
+   InnerSolver *square = nullptr ;
 } ;
 
 // One hook orbit: row index ri (bit ri of a pattern), deep column index
@@ -54,7 +59,7 @@ void planPhase(std::vector<Hook> &hooks, int w, int D,
 
 struct OnionStats {
    ll hookOrbits = 0, leftoverOrbits = 0, leftoverCycles = 0 ;
-   int bands = 0 ;
+   int bands = 0, squares = 0 ;   // squares: bands whose square opt.square solved
 } ;
 
 // Solve every centre orbit (moves go to sink; orbits are read through

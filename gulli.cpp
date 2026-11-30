@@ -127,10 +127,15 @@ static std::vector<gulli::mv> solveM(GulliInner::Impl &I, gulli::xcube &cube,
 
 void GulliInner::solve(Centres &cen, MoveSink &sink, int n,
                        const std::vector<int> &rows, const xorbit &ref) {
-   int lo = rows.front(), H = n / 2, k = H - lo + 1 ;
-   bool oddn = n & 1 ;
-   if (oddn != odd)
+   // rows lo..hi (contiguous): the inner subcube (hi = n/2) or a band's
+   // same-band square.  An even-loaded solver on an odd cube leaves the
+   // middle line alone (the onion solved it).
+   int lo = rows.front(), H = n / 2, k = (int)rows.size() ;
+   if (rows.back() != lo + k - 1)
+      error("! gullicube: rows not contiguous") ;
+   if (odd && !(n & 1))
       error("! gullicube loaded for the other parity") ;
+   bool oddn = odd ;
    int mid = oddn ? H + 1 : 0 ;
    // colour -> face whose reference colour it is
    int face[6] ;
@@ -144,7 +149,7 @@ void GulliInner::solve(Centres &cen, MoveSink &sink, int n,
          v[i] = (uint8_t)face[x.a[i]] ;
       // gullicube orbit (x, y) is our (y + 1, x + 1), shifted to the
       // m-cube
-      gulli::writeOrbit(cube, c - lo + 1, r - lo + 1, v) ;
+      gulli::writeOrbit(cube, c == mid ? k + 1 : c - lo + 1, r - lo + 1, v) ;
    } ;
    for (int r : rows) {
       for (int c : rows)
@@ -216,11 +221,13 @@ void GulliInner::solve(Centres &cen, MoveSink &sink, int n,
                 << target << "s)" << std::endl ;
    }
    // gullicube may count a layer from the far face (depth up to m):
-   // normalise on the m-cube first, then shift the slices
+   // normalise on the m-cube first, then shift the slices (the m-cube's
+   // middle layer is the cube's)
    const int m = 2 * k + (oddn ? 3 : 2) ;
    for (auto &x : mv) {
       ::mv y = normalize({x.dep, (short)x.face, (short)x.twist}, m) ;
-      sink.move(y.face, y.dep == 1 ? 1 : y.dep + lo - 2, y.twist) ;
+      int d = y.dep == 1 ? 1 : y.dep == k + 2 ? H + 1 : y.dep + lo - 2 ;
+      sink.move(y.face, d, y.twist) ;
    }
 }
 

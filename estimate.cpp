@@ -426,6 +426,36 @@ static double midLeftover(int w, ll D, int mode, const double *lc) {
    return mode == 0 || (mode == 2 && D > 0) ? 0 : w * lc[3] ;
 }
 
+// Same-band orbits of a band (w rows, D deep columns): the leftover
+// solvers, or (average mode, D > 0) the square solver when cheaper.
+// The square solver takes the middle line too when the leftovers would
+// (mode 1), so it is an odd cube then.  The solver must keep every
+// other orbit, deeper ones included (gullicube does; the certified
+// pairs keep only shallower ones, so they cannot be used here).
+static double squareLeft(InnerSolver *sq, int w, ll D, int mode, bool worst,
+                         const double *lc, bool *use = nullptr) {
+   double l = bandLeftover(w, lc) + midLeftover(w, D, mode, lc) ;
+   if (use)
+      *use = false ;
+   if (sq && !worst && D > 0) {
+      double s = sq->cost(w, mode == 1, false) ;
+      if (s < l) {
+         if (use)
+            *use = true ;
+         return s ;
+      }
+   }
+   return l ;
+}
+
+bool squareBand(const OnionOptions &opt, LeftoverSolver &left, ll n, int w,
+                ll D) {
+   bool use ;
+   squareLeft(opt.square, w, D, midMode(n, opt), opt.bands.worst,
+              leftoverCosts(left, opt.bands.worst), &use) ;
+   return use ;
+}
+
 // The inner solver for a plan (worst: one with a proven bound).
 InnerSolver *innerFor(const OnionOptions &opt, bool worst) {
    InnerSolver *s = worst && opt.innerWorst ? opt.innerWorst : opt.inner ;
@@ -477,11 +507,11 @@ struct BandCoster {
       }
       return worstBandMoves(ch, w, D, odd != 0) ;
    }
-   InnerSolver *inner = nullptr ;
+   InnerSolver *inner = nullptr, *square = nullptr ;
    double left(int w, ll D) {
       if (D == 0 && inner)
          return innerCost(inner, w, odd, worst, lc) ;
-      return bandLeftover(w, lc) + midLeftover(w, D, odd, lc) ;
+      return squareLeft(square, w, D, odd, worst, lc) ;
    }
    double total(int ci, int w, ll D) {
       return onion(ci, w, D) + left(w, D) ;
@@ -574,6 +604,7 @@ BandPlan dpBands(ll n, std::vector<Chain *> chains, LeftoverSolver &left,
    BandCoster bc(chains, midMode(n, opt), worst,
                  leftoverCosts(left, worst)) ;
    bc.inner = innerFor(opt, worst) ;
+   bc.square = opt.square ;
    int wlim = opt.dpWmax > 0 ? opt.dpWmax : 30 ;
    const ll TEX = 2000000 ;
    ll Tx = std::min(T, TEX) ;
@@ -676,7 +707,7 @@ BandPlan greedyBands(ll n, std::vector<Chain *> chains,
       InnerSolver *is = innerFor(opt, worst) ;
       plan.leftover += D == 0 && is
                      ? innerCost(is, bw, odd, worst, lc)
-                     : bandLeftover(bw, lc) + midLeftover(bw, D, odd, lc) ;
+                     : squareLeft(opt.square, bw, D, odd, worst, lc) ;
       plan.addRun(bw, ci, 1) ;
       plan.widthHist[bw] += 1 ;
       if (keep)
@@ -688,17 +719,22 @@ BandPlan greedyBands(ll n, std::vector<Chain *> chains,
    return plan ;
 }
 
-// Average (or worst-case) cost of the 3x3x3 part, from solves of
-// small cubes.  With wings (n >= 4) the last step solves the frame:
-// corners and (on even n virtual) edges, two-phase, at most 20.
+// Average (or worst-case) cost of the 3x3x3 part.  With wings (n >= 4)
+// the last step solves the frame: corners and (on even n virtual)
+// edges, two-phase, at most 20.  The averages were measured from 20
+// solves of small cubes (21.2 even, 20.9 odd); the solves take about
+// 3 s each, so they are rerun only with REFSOLVE_CORNERSAMPLE=reps.
 static double cornerCost(bool odd, bool worst, Chain &chain,
                          LeftoverSolver &left, const OnionOptions &opt) {
    if (worst)
       return 20 ;   // two-phase continued to 20 (corners.cpp)
-   static double c[2] = {-1, -1} ;
-   if (c[odd] < 0) {
+   static double c[2] = {21.2, 20.9} ;
+   static const char *env = getenv("REFSOLVE_CORNERSAMPLE") ;
+   static bool sampled[2] = {false, false} ;
+   if (env && !sampled[odd]) {
+      sampled[odd] = true ;
       double s = 0 ;
-      const int REPS = 20 ;
+      const int REPS = std::max(1, atoi(env)) ;
       OnionOptions o2 = opt ;
       o2.layout.clear() ;
       for (int i=0; i<REPS; i++) {

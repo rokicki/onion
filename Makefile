@@ -3,8 +3,10 @@
 #   make CERT=1          + certified x-centre, wing and oblique-pair stages
 #                          (data fetched at run time: refsolve -C get)
 #   make GULLI=1         + gullicube's centre solver for the inner subcube
+#                          and (average mode) the bands' same-band squares
 #                          (gullicube is fetched into ext/gullicube, pinned)
 #   make tools           helpers (see README.md)
+#   make CERT=1 GULLI=1 tools/lcmeasure   average moves per orbit by solver
 CXX ?= c++
 CXXFLAGS ?= -std=c++17 -O2 -Wall -Wextra
 SRCS = main.cpp util.cpp moves.cpp xcube.cpp sink.cpp stage.cpp \
@@ -43,10 +45,12 @@ gulli.o: gulli.cpp gulli.h inner.h | $(GULLISRC)
 	$(CXX) $(CXXFLAGS) -c $<
 
 tools: tools/bandcheck tools/stagedump
+tools/lcmeasure: tools/lcmeasure.cpp $(filter-out main.o,$(OBJS))
+	$(CXX) $(CXXFLAGS) -o $@ $< $(filter-out main.o,$(OBJS)) $(LDLIBS)
 tools/%: tools/%.cpp $(LIBSRCS:.cpp=.o)
 	$(CXX) $(CXXFLAGS) -o $@ $< $(LIBSRCS:.cpp=.o)
 
 clean:
-	rm -f *.o refsolve tools/bandcheck tools/stagedump
+	rm -f *.o refsolve tools/bandcheck tools/stagedump tools/lcmeasure
 
 .PHONY: tools clean

@@ -5,7 +5,11 @@
 // solver.  Only its centre part is used.  The inner subcube of depths
 // lo..n/2 is copied into an m-cube (m = 2k + 2, or 2k + 3 for odd n,
 // k = n/2 - lo + 1), solved there, and the moves are mapped back: face
-// turns stay face turns, slice depth d becomes d + lo - 2.  Its
+// turns stay face turns, slice depth d becomes d + lo - 2 (the m-cube's
+// middle layer is the cube's).  In average mode the same solver does
+// each band's same-band square, depths lo..hi (k = hi - lo + 1), when
+// cheaper than the 3-cycle leftovers (an even m-cube when the onion
+// solved the band's middle line).  Its
 // centre algorithms keep everything but their target orbits on the
 // reference cubes, so wings, corners and outer centres are untouched
 // (and checked by the slow solves).  Single-threaded here.

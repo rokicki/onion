@@ -87,6 +87,10 @@ void installExactWidths(OnionOptions &opt, LeftoverSolver &left) ;
 // The inner-subcube solver a plan uses (worst: only one with a proven
 // bound); null for the leftover solvers.
 InnerSolver *innerFor(const OnionOptions &opt, bool worst) ;
+// Average mode: is a band's same-band square solved by opt.square (its
+// expected cost below the leftover solvers')?
+bool squareBand(const OnionOptions &opt, LeftoverSolver &left, ll n, int w,
+                ll D) ;
 // First depth of the inner subcube if its solver changes wing parity
 // (those depths skip the early wing parity fix), else 1 << 30.
 int innerParityFrom(ll n, const OnionOptions &opt, bool worst,

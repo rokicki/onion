@@ -918,7 +918,7 @@ int CertOblique::pairBound() const {
 
 double CertOblique::cost(int k, bool odd, bool worst) {
    (void)odd ;
-   double pairs = k * (k - 1) / 2.0 ;
+   double pairs = (double)k * (k - 1) / 2.0 ;
    if (worst)
       return pairs * pairBound() ;
    if (impl->avg < 0) {

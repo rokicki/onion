@@ -61,6 +61,9 @@ static void usage() {
    "            at most ~1.5 min single-threaded on the largest core the\n"
    "            DP picks, ~83 depths); -time s: instead pick the width by\n"
    "            gullicube's time budget of s seconds (probes, calibration)\n"
+   "  -Iq 0     average mode: no gullicube band squares (default: each\n"
+   "            band's same-band orbits by gullicube as a (2w+2)-cube\n"
+   "            when its expected cost is below the 3-cycle leftovers')\n"
    "  -C dir    work harder on smaller cubes: certified x-centre, wing\n"
    "            and oblique pair (69 each, tentative; inner subcube) solvers from\n"
    "            this certificate directory (rokicki/obliques; -C get\n"
@@ -136,6 +139,7 @@ int main(int argc, char *argv[]) {
    int leftBeam = 4, pairBeam = 1 ;
    std::string certDir, certCache, gulliDir ;
    bool certPairs = true ;
+   bool squaresOn = true ;   // -Iq 0: no gullicube band squares
    int gulliWidth = -1 ;   // -1: 16, or the time budget with -time
    double timeBudget = 0 ;
    bool plain = false ;     // -plain: onion only, even with CERT / GULLI
@@ -182,6 +186,7 @@ int main(int argc, char *argv[]) {
       else if (a == "-Co") certPairs = atoi(next()) != 0 ;
       else if (a == "-I") gulliDir = next() ;
       else if (a == "-Ib") gulliWidth = atoi(next()) ;
+      else if (a == "-Iq") squaresOn = atoi(next()) != 0 ;
       else if (a == "-time") timeBudget = atof(next()) ;
       else if (a == "-oldgroups") stageToggle = false ;
       else if (a == "-plain") plain = true ;
@@ -223,7 +228,7 @@ int main(int argc, char *argv[]) {
 #endif
    }
 #ifdef REFSOLVE_GULLI
-   GulliInner gulliInner ;
+   GulliInner gulliInner, gulliSquare ;
    if (!gulliDir.empty()) {
       std::string err ;
       if (gulliWidth < 0)
@@ -238,11 +243,30 @@ int main(int argc, char *argv[]) {
                             std::string((n & 1) ? "-odd" : "-even") + ".cost" ;
       opt.inner = &gulliInner ;
       std::cout << "inner subcube: " << gulliInner.name() << std::endl ;
+      if (squaresOn && !opt.bands.worst) {
+         // band squares: an odd cube only when the leftovers would do
+         // the middle line; a fixed width (no time budget per band)
+         // (the inner solver itself when it fits: one data load)
+         bool sqOdd = (n & 1) && !opt.midOnion ;
+         if (sqOdd == (bool)(n & 1) && gulliWidth > 0)
+            opt.square = &gulliInner ;
+         else {
+            if (!gulliSquare.load(gulliDir, sqOdd,
+                                  gulliWidth > 0 ? gulliWidth : 16, err))
+               error(("! " + err).c_str()) ;
+            gulliSquare.costFile = cdir + "/inner-gulli" +
+                                   std::string(sqOdd ? "-odd" : "-even") +
+                                   ".cost" ;
+            opt.square = &gulliSquare ;
+         }
+         std::cout << "band squares: " << opt.square->name() << std::endl ;
+      }
    }
 #else
    if (!gulliDir.empty())
       error("! -I needs a build with make GULLI=1") ;
    (void)gulliWidth ;
+   (void)squaresOn ;
    (void)timeBudget ;
 #endif
 #ifdef REFSOLVE_CERT
@@ -283,6 +307,9 @@ int main(int argc, char *argv[]) {
          opt.innerWorst = &certObl ;
          if (!opt.inner)
             opt.inner = &certObl ;
+         // (not a band-square solver: its pair lines keep the orbits
+         // of shallower depths but not of deeper ones, which in a band
+         // are the onion's solved hooks)
          std::cout << "certified: " << certObl.name() << std::endl ;
       }
    }
@@ -291,6 +318,28 @@ int main(int argc, char *argv[]) {
       error("! -C needs a build with make CERT=1") ;
    (void)certPairs ;
 #endif
+   {
+      // which solver handles each kind of orbit the onion phases leave
+      bool worst = opt.bands.worst ;
+      InnerSolver *is = innerFor(opt, worst) ;
+      auto ext = [&](int t) {
+         return left.external[t] ? left.external[t]->name()
+                                 : "3-cycle beam (L " +
+                                      std::to_string(left.beam) + ")" ;
+      } ;
+      std::cout << (worst ? "worst-case" : "average") << " solvers: inner "
+                << (is ? is->name() : "3-cycle leftovers")
+                << (is && is->obliquesOnly() ? " + leftover x-centres" : "")
+                << "; band squares "
+                << (opt.square && !worst ? opt.square->name()
+                                         : "3-cycle leftovers")
+                << "; x-centres " << ext(2) ;
+      if (n & 1)
+         std::cout << "; middle line "
+                   << (opt.midOnion ? "onion" : ext(3)) ;
+      std::cout << "; wings 3-cycles"
+                << (opt.wingCert ? " + certified lines" : "") << std::endl ;
+   }
    {
       size_t sl = chainFiles[0].find_last_of('/') ;
       left.cacheFile = (sl == std::string::npos ? std::string()
@@ -418,7 +467,8 @@ int main(int argc, char *argv[]) {
          }
       }
       std::cout << std::endl ;
-      std::cout << "  bands " << ost.bands << ", hook orbits "
+      std::cout << "  bands " << ost.bands << " (" << ost.squares
+                << " squares by gullicube), hook orbits "
                 << ost.hookOrbits << ", leftover orbits "
                 << ost.leftoverOrbits << " (" << ost.leftoverCycles
                 << " 3-cycles), chain " << chain.name << " L="

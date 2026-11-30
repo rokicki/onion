@@ -276,6 +276,26 @@ xorbit solveCentres(xcube &cube, MoveSink &sink, Centres &cen,
             continue ;
          }
       }
+      if (!deep.empty() && opt.square &&
+          squareBand(opt, left, n, (int)rows.size(), (ll)deep.size())) {
+         // the same-band square as a (2w+2)-cube (with the middle line
+         // when the onion left it)
+         sink.phase("centres: band square") ;
+         opt.square->solve(cen, sink, n, rows, ref) ;
+         st.squares++ ;
+         for (int r : rows) {
+            for (int c : rows)
+               done[r][c] = 1 ;
+            if (mid)
+               done[r][mid] = 1 ;
+         }
+         cen.endBand() ;
+         if (opt.verbose)
+            std::cerr << "band " << lo << ".." << hi << " deep "
+                      << deep.size() << " (square) moves so far "
+                      << sink.raw() << "\n" ;
+         continue ;
+      }
       sink.phase("centres: leftovers") ;
       for (int r : rows) {
          for (int c : rows)
@@ -297,13 +317,20 @@ xorbit solveCentres(xcube &cube, MoveSink &sink, Centres &cen,
                    << "\n" ;
    }
    // Final check of all centres (only the slow version can look).
+   int unsolved = 0 ;
    for (int r=2; r<=cube.My+1; r++)
       for (int c=2; c<=cube.Mx+1; c++) {
          if (!done[r][c])
             error("! centre orbit was never solved") ;
-         if (cen.exact() && !sameOrbit(cen.get(r, c), ref))
-            error("! centre orbit not solved") ;
+         if (cen.exact() && !sameOrbit(cen.get(r, c), ref)) {
+            if (unsolved++ < 8)
+               std::cerr << "unsolved centre orbit (" << r << ", " << c
+                         << ")\n" ;
+         }
       }
+   if (unsolved)
+      error(("! " + std::to_string(unsolved) +
+             " centre orbit(s) not solved").c_str()) ;
    if (n & 1)
       for (int g=0; g<6; g++)
          if (cube.ccs[g] != ref.a[4*g])
