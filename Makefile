@@ -20,7 +20,7 @@ CXXFLAGS += -DREFSOLVE_CERT
 endif
 # gullicube (https://github.com/rokicki/gullicube), the commit tested
 GULLIREPO ?= https://github.com/rokicki/gullicube.git
-GULLICOMMIT ?= 48bd54b36a95888639f63df63a24d8639b84cd23
+GULLICOMMIT ?= 4a2b6cdfa6f181841e653833f32911fcafaed987
 GULLIDIR ?= ext/gullicube
 GULLISRC ?= $(GULLIDIR)/src
 ifeq ($(GULLI),1)
@@ -33,11 +33,20 @@ OBJS = $(SRCS:.cpp=.o)
 refsolve: $(OBJS)
 	$(CXX) $(CXXFLAGS) -o $@ $(OBJS) $(LDLIBS)
 
-$(GULLISRC):
+# The default checkout (ext/gullicube) follows GULLICOMMIT: a stamp per
+# commit, so a new pin fetches it and rebuilds gulli.o.  A GULLIDIR or
+# GULLISRC of your own is used as it is.
+ifeq ($(GULLIDIR)/src,$(GULLISRC))
+ifeq ($(GULLIDIR),ext/gullicube)
+GULLISTAMP = $(GULLIDIR)/.refsolve-$(GULLICOMMIT)
+$(GULLISTAMP):
 	mkdir -p $(GULLIDIR)
-	cd $(GULLIDIR) && git init -q && git fetch -q --depth 1 $(GULLIREPO) $(GULLICOMMIT) && git checkout -q FETCH_HEAD
+	cd $(GULLIDIR) && (test -d .git || git init -q) && git fetch -q --depth 1 $(GULLIREPO) $(GULLICOMMIT) && git checkout -q -f FETCH_HEAD
+	rm -f $(GULLIDIR)/.refsolve-* ; touch $@
+endif
+endif
 
-gulli.o: gulli.cpp gulli.h inner.h | $(GULLISRC)
+gulli.o: gulli.cpp gulli.h inner.h moves.h $(GULLISTAMP)
 	$(CXX) -std=c++20 -O3 -w -DREFSOLVE_GULLI -I$(GULLISRC) \
 	   -I$(GULLISRC)/brob -I$(GULLISRC)/full -c gulli.cpp
 
@@ -45,12 +54,14 @@ gulli.o: gulli.cpp gulli.h inner.h | $(GULLISRC)
 	$(CXX) $(CXXFLAGS) -c $<
 
 tools: tools/bandcheck tools/stagedump tools/allpat tools/gaincmp
+tools/fecost: tools/fecost.cpp $(filter-out main.o,$(OBJS))
+	$(CXX) $(CXXFLAGS) -o $@ $< $(filter-out main.o,$(OBJS)) $(LDLIBS)
 tools/lcmeasure: tools/lcmeasure.cpp $(filter-out main.o,$(OBJS))
 	$(CXX) $(CXXFLAGS) -o $@ $< $(filter-out main.o,$(OBJS)) $(LDLIBS)
 tools/%: tools/%.cpp $(LIBSRCS:.cpp=.o)
 	$(CXX) $(CXXFLAGS) -o $@ $< $(LIBSRCS:.cpp=.o)
 
 clean:
-	rm -f *.o refsolve tools/bandcheck tools/stagedump tools/allpat tools/gaincmp tools/lcmeasure
+	rm -f *.o refsolve tools/bandcheck tools/stagedump tools/allpat tools/gaincmp tools/lcmeasure tools/fecost
 
 .PHONY: tools clean

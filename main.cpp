@@ -64,6 +64,9 @@ static void usage() {
    "  -Iq 0     average mode: no gullicube band squares (default: each\n"
    "            band's same-band orbits by gullicube as a (2w+2)-cube\n"
    "            when its expected cost is below the 3-cycle leftovers')\n"
+   "  -Fe 0     average mode: never solve the edges first (default: when\n"
+   "            the plan is one gullicube inner subcube, the edges go\n"
+   "            first, centres free: gullicube's frame-free wings + 3x3)\n"
    "  -C dir    work harder on smaller cubes: certified x-centre, wing\n"
    "            and oblique pair (69 each, tentative; inner subcube) solvers from\n"
    "            this certificate directory (rokicki/obliques; -C get\n"
@@ -140,6 +143,7 @@ int main(int argc, char *argv[]) {
    std::string certDir, certCache, gulliDir ;
    bool certPairs = true ;
    bool squaresOn = true ;   // -Iq 0: no gullicube band squares
+   bool freeEdgesOn = true ; // -Fe 0: never the edges first
    int gulliWidth = -1 ;   // -1: 16, or the time budget with -time
    double timeBudget = 0 ;
    bool plain = false ;     // -plain: onion only, even with CERT / GULLI
@@ -187,6 +191,7 @@ int main(int argc, char *argv[]) {
       else if (a == "-I") gulliDir = next() ;
       else if (a == "-Ib") gulliWidth = atoi(next()) ;
       else if (a == "-Iq") squaresOn = atoi(next()) != 0 ;
+      else if (a == "-Fe") freeEdgesOn = atoi(next()) != 0 ;
       else if (a == "-time") timeBudget = atof(next()) ;
       else if (a == "-oldgroups") stageToggle = false ;
       else if (a == "-plain") plain = true ;
@@ -229,6 +234,7 @@ int main(int argc, char *argv[]) {
    }
 #ifdef REFSOLVE_GULLI
    GulliInner gulliInner, gulliSquare ;
+   GulliEdges gulliEdges ;
    if (!gulliDir.empty()) {
       std::string err ;
       if (gulliWidth < 0)
@@ -261,12 +267,18 @@ int main(int argc, char *argv[]) {
          }
          std::cout << "band squares: " << opt.square->name() << std::endl ;
       }
+      if (freeEdgesOn && !opt.bands.worst) {
+         opt.freeEdges = &gulliEdges ;
+         std::cout << "edges first when one inner subcube does all the "
+                      "centres: " << gulliEdges.name() << std::endl ;
+      }
    }
 #else
    if (!gulliDir.empty())
       error("! -I needs a build with make GULLI=1") ;
    (void)gulliWidth ;
    (void)squaresOn ;
+   (void)freeEdgesOn ;
    (void)timeBudget ;
 #endif
 #ifdef REFSOLVE_CERT
@@ -468,7 +480,8 @@ int main(int argc, char *argv[]) {
       }
       std::cout << std::endl ;
       std::cout << "  bands " << ost.bands << " (" << ost.squares
-                << " squares by gullicube), hook orbits "
+                << " squares by gullicube" << (ost.freeEdges ? "; edges first, frame free" : "")
+                << "), hook orbits "
                 << ost.hookOrbits << ", leftover orbits "
                 << ost.leftoverOrbits << " (" << ost.leftoverCycles
                 << " 3-cycles), chain " << chain.name << " L="

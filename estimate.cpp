@@ -490,6 +490,9 @@ static double innerCost(InnerSolver *s, int w, int mode, bool worst,
    return c ;
 }
 
+static bool freeEdgesPossible(ll n, const OnionOptions &opt) ;
+static double usualEdgeCost(ll n, const OnionOptions &opt) ;
+
 namespace {
 // Costs of bands for one cube parity, with a memo per (chain, width,
 // D bucket); the column turns 2 D L are added exactly.
@@ -524,9 +527,14 @@ struct BandCoster {
       return worstBandMoves(ch, w, D, odd != 0) ;
    }
    InnerSolver *inner = nullptr, *square = nullptr ;
+   // an inner subcube of fullW depths (the whole cube) also changes the
+   // edge cost by fullBonus (edges first, frame free)
+   int fullW = -1 ;
+   double fullBonus = 0 ;
    double left(int w, ll D) {
       if (D == 0 && inner)
-         return innerCost(inner, w, odd, worst, lc) ;
+         return innerCost(inner, w, odd, worst, lc) +
+                (w == fullW ? fullBonus : 0) ;
       return squareLeft(square, w, D, odd, worst, lc) ;
    }
    double total(int ci, int w, ll D) {
@@ -621,6 +629,10 @@ BandPlan dpBands(ll n, std::vector<Chain *> chains, LeftoverSolver &left,
                  leftoverCosts(left, worst)) ;
    bc.inner = innerFor(opt, worst) ;
    bc.square = opt.square ;
+   if (freeEdgesPossible(n, opt)) {
+      bc.fullW = (int)T ;
+      bc.fullBonus = freeEdgeCost(n) - usualEdgeCost(n, opt) ;
+   }
    int wlim = opt.dpWmax > 0 ? opt.dpWmax : 30 ;
    const ll TEX = 2000000 ;
    ll Tx = std::min(T, TEX) ;
@@ -787,6 +799,58 @@ int innerParityFrom(ll n, const OnionOptions &opt, bool worst,
    return 1 << 30 ;
 }
 
+// The edges-first plan is possible at all for n (average mode)?
+static bool freeEdgesPossible(ll n, const OnionOptions &opt) {
+   InnerSolver *is = innerFor(opt, false) ;
+   return !opt.bands.worst && opt.freeEdges && n >= 4 && is &&
+          is->keepsEdges() && !is->obliquesOnly() ;
+}
+
+bool freeEdgesPlan(ll n, const OnionOptions &opt,
+                   const std::vector<Band> &layout) {
+   return freeEdgesPossible(n, opt) && layout.size() == 1 &&
+          layout[0].lo == 2 && layout[0].hi == n / 2 ;
+}
+
+// Average moves of gullicube's frame-free edges (wing pairing + 3x3)
+// on random cubes, measured by tools/fecost (runs/freeedges-1.txt,
+// -2.txt; 3-8 cubes each): per wing orbit after 24 once, linear in n
+// between the measured sizes of the same parity, flat beyond.
+double freeEdgeCost(ll n) {
+   static const int N[] = {4, 5, 6, 7, 8, 9, 10, 11, 12, 13, 16, 17, 24,
+                           25, 32, 33, 48, 49, 64, 65, 96, 97, 128, 129,
+                           160, 161, 192, 193} ;
+   static const double T[] = {35.8, 47.5, 58.5, 70.9, 82.9, 93.8, 106.1,
+                              113.9, 127.0, 132.8, 170.8, 177.8, 248.5,
+                              256.2, 325.8, 332.2, 474.9, 489.9, 636.0,
+                              641.6, 925.3, 919.0, 1203.3, 1206.3, 1558.3,
+                              1555.0, 1829.3, 1873.3} ;
+   const int K = sizeof N / sizeof N[0] ;
+   if (n < 4)
+      return 0 ;
+   auto per = [&](int i) { return (T[i] - 24) / ((N[i] - 2) / 2) ; } ;
+   int odd = n & 1, a = -1, b = -1 ;
+   for (int i=0; i<K; i++)
+      if ((N[i] & 1) == odd) {
+         if (N[i] <= n)
+            a = i ;
+         if (N[i] >= n && b < 0)
+            b = i ;
+      }
+   double p = b < 0 ? per(a) : a == b ? per(a)
+              : per(a) + (per(b) - per(a)) * (double)(n - N[a]) / (N[b] - N[a]) ;
+   return 24 + p * (double)((n - 2) / 2) ;
+}
+
+// Average moves of the usual edges (wing parity before the centres,
+// wings relative to the frame, the frame), for the planner's
+// comparison with freeEdgeCost.
+static double usualEdgeCost(ll n, const OnionOptions &opt) {
+   double orbits = (double)((n - 2) / 2) ;
+   return orbits / 2 + wingCost(orbits, 20000, false, opt) +
+          ((n & 1) ? 20.9 : 21.2) ;
+}
+
 // Parity fixed after the centres for wing orbits whose parity an inner
 // solver changed (each inner depth may be odd): S D2 S D2 S D2 S D2 S.
 static double afterParity(const OnionOptions &opt, bool worst, int w) {
@@ -819,7 +883,17 @@ void printEstimate(ll n, Chain &chain, LeftoverSolver &left,
       double early = after > 0 ? (worst ? orbits - wi : (orbits - wi) / 2)
                                : parity ;
       double par = early + after ;
-      double total = p.onion + leftover + par + wings + corners ;
+      double wg = wings, co = corners ;
+      if (p.exact && freeEdgesPlan(n, opt, p.layout)) {
+         // edges first, frame free (the bonus is in p.leftover for the
+         // DP; take it out and charge the edges here)
+         if (pl)
+            leftover -= freeEdgeCost(n) - usualEdgeCost(n, opt) ;
+         par = 0 ;
+         wg = freeEdgeCost(n) ;
+         co = 0 ;
+      }
+      double total = p.onion + leftover + par + wg + co ;
       std::string hist = p.runString() ;
       char buf[600] ;
       snprintf(buf, sizeof buf,
@@ -829,7 +903,7 @@ void printEstimate(ll n, Chain &chain, LeftoverSolver &left,
                (long long)n, pl ? "dp" : "greedy",
                worst ? "worst-case" : "average", total,
                total / ((double)n * (double)n), p.onion, leftover,
-               corners, wings, par, (long long)p.bands, duration(),
+               co, wg, par, (long long)p.bands, duration(),
                hist.c_str()) ;
       out << buf << std::flush ;
    }

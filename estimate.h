@@ -93,5 +93,13 @@ bool squareBand(const OnionOptions &opt, LeftoverSolver &left, ll n, int w,
                 ll D) ;
 // First depth of the inner subcube if its solver changes wing parity
 // (those depths skip the early wing parity fix), else 1 << 30.
+// Does this layout solve the edges first, frame free (one inner subcube
+// covering every depth, average mode, a FreeEdgeSolver and an inner
+// solver that keeps edges)?  Then the estimate charges freeEdgeCost in
+// place of wing parity, wings and the frame.
+bool freeEdgesPlan(ll n, const OnionOptions &opt,
+                   const std::vector<Band> &layout) ;
+double freeEdgeCost(ll n) ;
+
 int innerParityFrom(ll n, const OnionOptions &opt, bool worst,
                     const std::vector<Band> &layout) ;

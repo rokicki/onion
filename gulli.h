@@ -34,6 +34,7 @@ public:
               const std::vector<int> &rows, const xorbit &ref) override ;
    double cost(int k, bool odd, bool worst) override ;
    std::string name() const override ;
+   bool keepsEdges() const override { return true ; }
    // Merged centre moves for a random inner subcube of k depths.
    long sample(int k, unsigned long long seed) ;
    std::string costFile ;   // cache of sampled costs
@@ -58,9 +59,13 @@ private:
 // loaded (wing3.cls, wing_d6c.cls).  The moves leave the corners and
 // wings solved and scramble the centres; for solvers that do the
 // centres afterwards (quad).  Even n only.
-struct mv ;
-struct xcube ;
-class GulliEdges {
+//
+// freeEdges: gullicube's frame-free edges (src/full/freewings.h): the
+// wing orbits paired relative to a reference (odd n: the middle edges,
+// after orienting the centre centres; even n: orbit 0, paired first
+// without OLL / PLL parity), then a two-phase 3x3 solve.  Any n >= 4,
+// no data files; about 19-20 moves a wing orbit + ~24.
+class GulliEdges : public FreeEdgeSolver {
 public:
    GulliEdges() ;
    ~GulliEdges() ;
@@ -69,6 +74,15 @@ public:
    std::vector<mv> corners(const xcube &cube) ;
    // Moves solving the wings of cube (corners solved; cube unchanged).
    std::vector<mv> wings(const xcube &cube, int width) ;
+   // Moves solving wings, corners and middle edges, centres free (cube
+   // unchanged): the frame-free method.
+   std::vector<mv> freeEdges(const xcube &cube, unsigned long long seed) ;
+   std::vector<mv> solve(const xcube &cube) override {
+      return freeEdges(cube, 1) ;
+   }
+   std::string name() const override {
+      return "gullicube frame-free wings + 3x3" ;
+   }
    struct Impl ;
 private:
    std::unique_ptr<Impl> impl ;

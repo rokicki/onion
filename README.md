@@ -176,8 +176,30 @@ shallower; checked by replayed solves.  Solves (moves, default against
 n = 1024 3,859,219 / 3,915,424.  Estimates: -1.6% at n = 256, -1.4% at
 1024, -0.7% at 4096, -0.1% at 65536.
 
+When the plan is one inner subcube (no onion band; in average mode up
+to n = 160-175), the edges go first, with the centres free:
+gullicube's frame-free wings (each wing orbit only *paired* relative to
+a reference, odd n: the middle edges after orienting the centre
+centres; even n: orbit 0, paired first without OLL / PLL parity; a
+joint beam over groups of up to 64 orbits, `src/full/freewings.h`),
+then a two-phase 3x3 solve; gullicube's centre algorithms then keep
+them.  About 19-20 moves a wing orbit + 24, against ~65 + parity + 21
+for the wings relative to the frame (`tools/fecost`, 3-8 random cubes
+per size, gives the planner's cost table).  The DP adds the difference
+to an inner subcube that covers the whole cube, so it may plan no band
+where it otherwise would (n = 160: 3 bands without).  Solves (seed 1,
+checked; edges first / `-Fe 0`): n = 64 24,612 / 26,045, n = 65
+25,353 / 26,669, n = 128 96,684 / 99,328, n = 160 152,154 / 153,035;
+estimates 24,636, 96,748 and 151,436 at 64, 128 and 160.  The
+frame-free method builds its tables on first use (4-13 s) and takes
+~35 s for its edges at n = 128 single-threaded.  No proven bound, so
+worst-case plans keep the usual order.
+
 ## Solve order
 
+0. **Edges first, frame free** (average mode, plans with no onion band
+   only; above): wings, corners and middle edges by gullicube's
+   frame-free method; steps 1 and 4-5 then have nothing to do.
 1. **Wing parity.**  Each wing orbit with an odd permutation gets one
    slice quarter turn.  Nothing later changes wing parity (onion
    stages turn each layer from both sides alike, and 3-cycles are
@@ -246,7 +268,7 @@ replayed on an independent sticker simulator (`stickercube.cpp`).
 | `solve` | the whole solve, and the self-test |
 | `estimate` | move counts for any n without solving |
 | `main.cpp` | options |
-| `tools/` | `bandcheck` (estimator formula against the executor), `stagedump` (a stage's effect), `allpat` (the worst-case band bound against brute force), `gaincmp` (its class bound against the exact one); `make tools`.  `lcmeasure` (average moves per orbit of every leftover, certified and gullicube solver): `make CERT=1 GULLI=1 tools/lcmeasure` |
+| `tools/` | `bandcheck` (estimator formula against the executor), `stagedump` (a stage's effect), `allpat` (the worst-case band bound against brute force), `gaincmp` (its class bound against the exact one); `make tools`.  `lcmeasure` (average moves per orbit of every leftover, certified and gullicube solver): `make CERT=1 GULLI=1 tools/lcmeasure`; `fecost` (gullicube's frame-free edges against n): `make GULLI=1 tools/fecost` |
 | `nets/` | the stage nets and chains (all loaded by default; cheapest `nets/hg5s150.chain`: hg5 with the 17-stage xx0011 net from search s150, 1-2% under hg5 at every n) |
 
 ## Estimates

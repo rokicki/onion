@@ -10,14 +10,22 @@
 void solveCube(xcube &cube, MoveSink &sink, Chain &chain,
                LeftoverSolver &left, const OnionOptions &opt,
                OnionStats &ost) {
-   sink.phase("wing parity") ;
-   {
+   std::vector<Band> layout = opt.layout ;
+   if (layout.empty())
+      for (auto &b : makeBands(cube.n, opt.bands))
+         layout.push_back({b.first, b.second, 0}) ;
+   if (freeEdgesPlan(cube.n, opt, layout)) {
+      // one inner subcube whose solver keeps edges: the edges first,
+      // with the centres free (frame-free wings, then a 3x3 solve); the
+      // wing phase below then has nothing left to do
+      sink.phase("edges (frame free)") ;
+      for (auto &m : opt.freeEdges->solve(cube))
+         sink.move(m) ;
+      ost.freeEdges = true ;
+   } else {
       // inner depths whose parity the inner solver changes are fixed
       // after the centres instead
-      std::vector<Band> layout = opt.layout ;
-      if (layout.empty())
-         for (auto &b : makeBands(cube.n, opt.bands))
-            layout.push_back({b.first, b.second, 0}) ;
+      sink.phase("wing parity") ;
       fixWingParity(cube, sink, innerParityFrom(cube.n, opt,
                                                 opt.bands.worst, layout)) ;
    }

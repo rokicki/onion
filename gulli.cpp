@@ -323,6 +323,8 @@ struct GulliEdges::Impl {
    gulli::WingPool minedWings, minedWingsFin ;
    gulli::WingTableBeam wingTable ;
    int threads = 1 ;
+   gulli::fw::Driver fwd ;     // frame-free wings, built for fwOdd
+   int fwOdd = -1 ;
 } ;
 
 GulliEdges::GulliEdges() {}
@@ -374,8 +376,6 @@ bool GulliEdges::load(const std::string &dataDir, int threads,
 
 static gulli::xcube toGulli(const xcube &cube) {
    int n = cube.n ;
-   if (n & 1)
-      error("! gullicube edges: even n only") ;
    int My = (n - 2) / 2, Mx = n - 2 - My ;
    gulli::xcube gc(Mx, My, 'C') ;
    std::string err ;
@@ -422,4 +422,82 @@ std::vector<mv> GulliEdges::wings(const xcube &cube, int width) {
    for (auto &m : seq)
       out.push_back(mv{m.dep, m.face, m.twist}) ;
    return out ;
+}
+
+std::vector<mv> GulliEdges::freeEdges(const xcube &cube,
+                                      unsigned long long seed) {
+   // gullicube's runFreeEdges (src/full/gullicube.cpp), with a driver
+   // of our own, single-threaded
+   if (!impl)
+      impl = std::make_unique<Impl>() ;
+   auto &I = *impl ;
+   const int n = cube.n, My = (n - 2) / 2, Mx = n - 2 - My ;
+   const bool odd = n & 1 ;
+   if (n < 4)
+      error("! gullicube free edges: n >= 4") ;
+   if (I.fwOdd != (int)odd) {
+      std::streambuf *old = std::cout.rdbuf(nullptr) ;
+      I.fwd = gulli::fw::Driver() ;
+      I.fwd.init(1, 16, 64, odd) ;
+      std::cout.rdbuf(old) ;
+      I.fwOdd = odd ;
+   }
+   gulli::xcube gc = toGulli(cube) ;
+   std::vector<gulli::mv> seq ;
+   auto play = [&](gulli::mv m) {
+      gulli::domove(m, gc, true) ;
+      seq.push_back(m) ;
+   } ;
+   if (odd) {
+      // the centre centres first (middle-layer turns move the middle
+      // edges, the wings' reference)
+      auto bad = [&] {
+         int w = 0 ;
+         for (int f=0; f<6; f++)
+            w += gc.ccs[f] != f ;
+         return w ;
+      } ;
+      for (int step=0; step<2 && bad(); step++) {
+         int w0 = bad() ;
+         bool done = false ;
+         for (short f=0; f<3 && !done; f++)
+            for (short tw=1; tw<4 && !done; tw++) {
+               gulli::domove({Mx + 1, f, tw}, gc, true) ;
+               if (bad() < w0) {
+                  seq.push_back({Mx + 1, f, tw}) ;
+                  done = true ;
+               } else
+                  gulli::domove({Mx + 1, f, (short)(4 - tw)}, gc, true) ;
+            }
+      }
+      if (bad())
+         error("! gullicube free edges: centre centres") ;
+      for (int f=0; f<6; f++)
+         gc.tc.centercenters[f] = f ;
+   }
+   std::vector<gulli::fw::P> st(My) ;
+   for (int k=0; k<My; k++)
+      for (int j=0; j<24; j++)
+         st[k][j] = gc.wingorbits[k].a[j] ;
+   auto out = I.fwd.solve(st, odd ? gulli::middleEdgePerm(gc.tc)
+                                  : gulli::fw::ident(),
+                          odd, odd ? 0 : gulli::cornerPermParity(gc.tc),
+                          seed) ;
+   if (!out.empty() && out[0].first == -2)
+      error("! gullicube free edges: wing pairing failed") ;
+   for (auto &pr : out)
+      play({pr.first < 0 ? 1 : pr.first + 2, (short)(pr.second % 18 / 3),
+            (short)(pr.second % 3 + 1)}) ;
+   std::vector<gulli::mv> rec ;
+   if (!gulli::solveThree(gc, odd, rec))
+      error("! gullicube free edges: 3x3 solve failed") ;
+   seq.insert(seq.end(), rec.begin(), rec.end()) ;
+   for (int k=0; k<My; k++)
+      for (int j=0; j<24; j++)
+         if (gc.wingorbits[k].a[j] != j)
+            error("! gullicube free edges: wings not solved") ;
+   std::vector<mv> res ;
+   for (auto &m : seq)
+      res.push_back(normalize({m.dep, (short)m.face, (short)m.twist}, n)) ;
+   return res ;
 }

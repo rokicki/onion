@@ -14,6 +14,9 @@
 #include "centres.h"
 #include "sink.h"
 #include "xorbit.h"
+#include "moves.h"
+
+struct xcube ;
 
 class InnerSolver {
 public:
@@ -28,4 +31,19 @@ public:
    virtual std::string name() const = 0 ;
    virtual bool obliquesOnly() const { return false ; }
    virtual bool keepsWingParity() const { return true ; }
+   // Leaves wings, corners and middle edges alone (so the edges may be
+   // solved first: FreeEdgeSolver)?
+   virtual bool keepsEdges() const { return false ; }
+} ;
+
+// Wings, corners (and on odd n the middle edges) with the centres free:
+// for plans whose whole centre solve is one inner subcube (by a solver
+// that keeps wings and corners), the edges go first by this and the
+// centres after.  Average case only (no proven bound).
+class FreeEdgeSolver {
+public:
+   virtual ~FreeEdgeSolver() {}
+   // Moves solving the edges and corners of cube (cube unchanged).
+   virtual std::vector<mv> solve(const xcube &cube) = 0 ;
+   virtual std::string name() const = 0 ;
 } ;
