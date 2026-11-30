@@ -1,3 +1,4 @@
+#include <chrono>
 #include <string>
 #include <cstdio>
 #include "bandmath.h"
@@ -29,10 +30,6 @@ static unsigned long long chainHash(Chain &chain) {
    return h ;
 }
 
-// The planner's cached tables also depend on how groups are walked.
-static unsigned long long tableHash(Chain &chain) {
-   return chainHash(chain) ^ (stageToggle ? 0x746f67676c65ULL : 0) ;
-}
 
 const std::vector<std::vector<std::array<double,3>>> &bitProbs(Chain &chain) {
    static std::map<Chain *, std::vector<std::vector<std::array<double,3>>>>
@@ -453,6 +450,664 @@ static inline double pairShare(double ex, double ey, double xn, double yn,
 // cost (about 1e-10 of a band's moves; the loop was 4x longer at 1e-16).
 const double PAIR_TAIL = 1e-8 ;
 
+// ------------------------------------------------------------------
+// The general path of stageExpect without walking the 2^w Gray
+// positions.  Everything in it depends on a position only through the
+// popcounts of the groups near it in Gray order (and, for a pair g, h,
+// on |g & h|, |g - h|, |h - g|).  Write a position u as its low m bits
+// L0 and its high bits H (R = w - m of them).  For the next 2^m - 1
+// positions u + j the low bits follow from L0 alone; the high bits
+// change at most once, when the carry out of the low part arrives
+// (at j = 2^m - L0): H + 1 flips exactly one Gray bit above m - 1 (at
+// m + s, s = the trailing ones of H; it sets it if H_{s+1} = 0, else
+// clears it), or runs off the top (H all ones: no positions beyond),
+// and Gray bit m - 1 = L0_{m-1} ^ H_0 ^ carry.  So the window of u
+// depends on (L0, H_0, kind of flip, popcount of H's Gray bits), and
+// the number of H of each kind is a binomial count (H_0 is the parity
+// of H's Gray bits).  The pair terms are summed over these classes;
+// the window of a class stops once P(u occurs, no opaque group in
+// (u, u + j]) times the largest pair cost is below 1e-13 (if a window
+// of 2^m - 1 is not enough, m grows; failing that, the caller walks
+// the positions).  The first / last terms are summed directly from
+// each end until the prefix / suffix makes them negligible.
+// Complements are kept as deficits (1 - c = dropped mass + gap mass),
+// so a(S) has no rounding from sums near 1 even at D ~ 2^30.
+static bool stageExpectGray(const BandTab &b, const StageTab &t, ll D,
+                            int odd, unsigned keep, unsigned sure,
+                            const std::vector<double> &qwn,
+                            const std::vector<double> &qwf,
+                            const std::vector<double> &qwm,
+                            const std::vector<double> &presK,
+                            const std::vector<double> &binom,
+                            const double drop[3], double &totalOut,
+                            double sPo[3], double ePo[3],
+                            double &maxIdent) {
+   const int w = b.w ;
+   const double Dd = (double)D ;
+   const size_t G = (size_t)1 << w ;
+   auto kept = [&](int k) { return (keep >> k & 1) != 0 ; } ;
+   auto opq = [&](int k) { return kept(k) && !t.trans[k] ; } ;
+   auto L1 = [](double x) { return fastLog1p(x) ; } ;
+   // a(S) from the deficits of its complement
+   auto aDef = [&](const double *d) -> double {
+      if (d[0] >= 1 || d[1] >= 1 || (odd && d[2] >= 1))
+         return 0 ;
+      return std::exp(Dd * (L1(-d[0]) + L1(-d[1])) +
+                      (odd ? L1(-d[2]) : 0)) ;
+   } ;
+   const double *Q[3] = {qwn.data(), qwf.data(), qwm.data()} ;
+   // P(u occurs, S does not), class k, deficits d of S's complement
+   auto one = [&](int k, const double *d) -> double {
+      double A = aDef(d) ;
+      if (A == 0)
+         return 0.0 ;
+      double dl = Dd * (L1(-Q[0][k] / (1 - d[0])) +
+                        L1(-Q[1][k] / (1 - d[1]))) ;
+      if (odd && Q[2][k] > 0)
+         dl += L1(-Q[2][k] / (1 - d[2])) ;
+      return A * -fastExpm1(dl) ;
+   } ;
+   // P(u, h occur, S does not)
+   auto two = [&](int ku, int kh, const double *d) -> double {
+      double A = aDef(d) ;
+      if (A == 0)
+         return 0.0 ;
+      double x[3], y[3] ;
+      for (int i=0; i<3; i++) {
+         x[i] = Q[i][ku] / (1 - d[i]) ;
+         y[i] = Q[i][kh] / (1 - d[i]) ;
+      }
+      double dx = Dd * (L1(-x[0]) + L1(-x[1])) ;
+      double dy = Dd * (L1(-y[0]) + L1(-y[1])) ;
+      if (odd) {
+         dx += L1(-x[2]) ;
+         dy += L1(-y[2]) ;
+      }
+      double ex = fastExpm1(dx), ey = fastExpm1(dy) ;
+      if (1 + ex <= 0 || 1 + ey <= 0)
+         return A * ex * ey ;
+      // log(1-x-y) - log(1-x) - log(1-y) = log1p(-xy / ((1-x)(1-y)))
+      double del = 0 ;
+      for (int i=0; i<(odd ? 3 : 2); i++) {
+         double s = x[i] * y[i] / ((1 - x[i]) * (1 - y[i])) ;
+         del += (i < 2 ? Dd : 1.0) * L1(-s) ;
+      }
+      return A * (ex * ey + (1 + ex) * (1 + ey) * fastExpm1(del)) ;
+   } ;
+   double total = (double)(2 * D + (odd ? 1 : 0)) ;
+   double sP[3] = {0, 0, 0}, eP[3] = {0, 0, 0}, viaT0 = 0, viaT1 = 0 ;
+   double opMass[3] = {0, 0, 0} ;
+   for (int k=0; k<=w; k++) {
+      if (!kept(k))
+         continue ;
+      double pres = (sure >> k & 1) ? 1 : presK[k] ;
+      total += binom[k] * pres * (t.Ob[k] - 1) ;
+      if (opq(k))
+         for (int i=0; i<3; i++)
+            opMass[i] += binom[k] * Q[i][k] ;
+   }
+   // no opaque group at all
+   double sumFirst = 0 ;
+   {
+      double d[3] ;
+      for (int i=0; i<3; i++)
+         d[i] = drop[i] + opMass[i] ;
+      double P = aDef(d) ;
+      sumFirst += P ;
+      total += P * t.JJ1 ;
+      viaT0 += P ;
+      viaT1 += P ;
+   }
+   const double NEG = 1e-20 ;
+   const size_t ENDMAX = (size_t)1 << 22 ;
+   // first opaque: from position 0 up
+   {
+      double pa[3] = {0, 0, 0}, po[3] = {0, 0, 0} ;
+      for (size_t u=0; u<G; u++) {
+         if (u >= ENDMAX)
+            return false ;
+         double dA[3], dO[3] ;
+         for (int i=0; i<3; i++) {
+            dA[i] = drop[i] + pa[i] ;
+            dO[i] = drop[i] + po[i] ;
+         }
+         if (aDef(dO) < NEG)
+            break ;
+         int k = __builtin_popcount((unsigned)(u ^ (u >> 1))) ;
+         if (opq(k) && ((sure >> k & 1) || presK[k] > 0)) {
+            double P0 = one(k, dA), Pa = one(k, dO) ;
+            sumFirst += Pa ;
+            total += P0 * t.IJ[0][k] + (Pa - P0) * t.IJ[1][k] ;
+            sP[t.startAx[k]] += P0 ;
+            viaT0 += Pa - P0 ;
+         }
+         for (int i=0; i<3; i++) {
+            pa[i] += Q[i][k] ;
+            if (opq(k))
+               po[i] += Q[i][k] ;
+         }
+      }
+   }
+   // last opaque: from the end down
+   {
+      double pa[3] = {0, 0, 0}, po[3] = {0, 0, 0} ;
+      for (size_t c=0; c<G; c++) {
+         if (c >= ENDMAX)
+            return false ;
+         size_t u = G - 1 - c ;
+         double dA[3], dO[3] ;
+         for (int i=0; i<3; i++) {
+            dA[i] = drop[i] + pa[i] ;
+            dO[i] = drop[i] + po[i] ;
+         }
+         if (aDef(dO) < NEG)
+            break ;
+         int k = __builtin_popcount((unsigned)(u ^ (u >> 1))) ;
+         if (opq(k) && ((sure >> k & 1) || presK[k] > 0)) {
+            double L0 = one(k, dA), La = one(k, dO) ;
+            total += L0 * t.IE[0][k] + (La - L0) * t.IE[1][k] ;
+            eP[t.endAx[k]] += L0 ;
+            viaT1 += La - L0 ;
+         }
+         for (int i=0; i<3; i++) {
+            pa[i] += Q[i][k] ;
+            if (opq(k))
+               po[i] += Q[i][k] ;
+         }
+      }
+   }
+   // pairs, by classes
+   double Tmax = 0 ;
+   for (int f=0; f<2; f++)
+      for (double x : t.T[f])
+         Tmax = std::max(Tmax, std::fabs(x)) ;
+   // neglected pair terms: at most 1e-11 (2D + 1) moves a stage, spread
+   // over the classes (a class's window stops once count x P(u occurs,
+   // no opaque group in the window) x the largest pair cost is below
+   // its share)
+   const double BUDGET = 1e-11 * (double)(2 * D + 1) ;
+   double pairs = 0 ;
+   bool done = false ;
+   static const int grayMmax = getenv("REFSOLVE_GRAYM")
+                               ? atoi(getenv("REFSOLVE_GRAYM")) : 7 ;
+   for (int m=3; m<=std::min(w - 2, grayMmax) && !done; m+=2) {
+      const int R = w - m ;
+      const unsigned L = (1u << m) - 1 ;
+      std::vector<double> C(R + 2, 0) ;   // binomials of r <= R, row by row
+      auto choose = [&](int n, int k) {
+         if (k < 0 || k > n)
+            return 0.0 ;
+         double c = 1 ;
+         for (int i=1; i<=k; i++)
+            c = c * (n - k + i) / i ;
+         return c ;
+      } ;
+      // counts of H: none (no carry in the window): [h0][c];
+      // carry: [kind 0 set, 1 clear, 2 off the top][h0][c]
+      std::vector<std::array<double,2>> cntNone(R + 2, {0, 0}) ;
+      std::vector<std::array<std::array<double,2>,3>> cnt(R + 3) ;
+      for (auto &a : cnt)
+         for (auto &x : a)
+            x = {0, 0} ;
+      for (int c=0; c<=R; c++)
+         cntNone[c][c & 1] += choose(R, c) ;
+      for (int s=0; s<=R; s++) {
+         int h0 = s >= 1 ? 1 : 0 ;
+         if (s == R)
+            cnt[1][2][h0] += 1 ;             // all ones: one Gray bit set
+         else if (s == R - 1)
+            cnt[h0][0][h0] += 1 ;            // b = 0, nothing above
+         else {
+            int r = R - s - 1 ;
+            for (int bb=0; bb<2; bb++)
+               for (int c2=bb; c2<=r; c2+=2)
+                  cnt[h0 + bb + c2][bb][h0] += choose(r, c2) ;
+         }
+      }
+      std::vector<int> pcl(L + 1), dmn(L + 1), dpl(L + 1) ;
+      bool fail = false ;
+      double acc = 0, resid = 0 ;
+      const double TAIL = BUDGET / ((double)(L + 1) * 8.0 * (R + 1)) ;
+      for (unsigned L0=0; L0<=L && !fail; L0++)
+         for (int h0=0; h0<2 && !fail; h0++) {
+            unsigned g0 = 0 ;
+            for (unsigned j=0; j<=L; j++) {
+               unsigned v = L0 + j, cj = v >> m, lv = v & L ;
+               unsigned g = ((lv ^ (lv >> 1)) & ((1u << (m - 1)) - 1)) |
+                            ((((lv >> (m - 1)) & 1) ^ (unsigned)h0 ^ cj)
+                             << (m - 1)) ;
+               if (j == 0)
+                  g0 = g ;
+               pcl[j] = __builtin_popcount(g) ;
+               dmn[j] = __builtin_popcount(g0 & ~g) ;
+               dpl[j] = __builtin_popcount(g & ~g0) ;
+            }
+            unsigned tau = L0 == 0 ? L + 1 : (1u << m) - L0 ;
+            for (int kind=(L0 == 0 ? 3 : 0); kind<(L0 == 0 ? 4 : 3) && !fail;
+                 kind++)
+               for (int c=0; c<=R; c++) {
+                  double count = kind == 3 ? cntNone[c][h0] : cnt[c][kind][h0] ;
+                  if (count == 0)
+                     continue ;
+                  int ku = pcl[0] + c ;
+                  if (!opq(ku) || !((sure >> ku & 1) || presK[ku] > 0))
+                     continue ;
+                  unsigned jmax = kind == 2 ? tau - 1 : L ;
+                  double gA[3] = {0, 0, 0}, gO[3] = {0, 0, 0} ;
+                  double dA[3], dO[3] ;
+                  bool brk = false ;
+                  for (unsigned j=1; j<=jmax; j++) {
+                     bool fl = j >= tau ;
+                     int kh = pcl[j] + c +
+                              (fl ? (kind == 0 ? 1 : kind == 1 ? -1 : 0) : 0) ;
+                     for (int i=0; i<3; i++) {
+                        dA[i] = drop[i] + gA[i] ;
+                        dO[i] = drop[i] + gO[i] ;
+                     }
+                     if (opq(kh)) {
+                        double Qa = two(ku, kh, dO) ;
+                        double Q0 = (gA[0] == gO[0] && gA[1] == gO[1] &&
+                                     gA[2] == gO[2]) ? Qa : two(ku, kh, dA) ;
+                        int dm = dmn[j] + (fl && kind == 1) ;
+                        int dp = dpl[j] + (fl && kind == 0) ;
+                        size_t ix = b.ti(ku - dm, dm, dp) ;
+                        acc += count * (Q0 * t.T[0][ix] +
+                                        (Qa - Q0) * t.T[1][ix]) ;
+                     }
+                     if (kept(kh))
+                        for (int i=0; i<3; i++) {
+                           gA[i] += Q[i][kh] ;
+                           if (!t.trans[kh])
+                              gO[i] += Q[i][kh] ;
+                        }
+                     if (opq(kh)) {
+                        for (int i=0; i<3; i++)
+                           dO[i] = drop[i] + gO[i] ;
+                        if (count * one(ku, dO) * Tmax < TAIL) {
+                           brk = true ;
+                           break ;
+                        }
+                     }
+                  }
+                  if (!brk && kind != 2) {
+                     for (int i=0; i<3; i++)
+                        dO[i] = drop[i] + gO[i] ;
+                     resid += count * one(ku, dO) * Tmax ;
+                     if (resid > BUDGET)
+                        fail = true ;
+                  }
+               }
+         }
+      static const bool grayDbg = getenv("REFSOLVE_GRAYDBG") != nullptr ;
+      if (grayDbg)
+         fprintf(stderr, "gray w %d D %lld m %d %s resid %.3g (/2D %.3g) pn %.3f\n", w, (long long)D, m,
+                 fail ? "fail" : "ok", resid, resid / (2.0 * Dd), t.pn) ;
+      if (!fail) {
+         pairs = acc ;
+         done = true ;
+      }
+   }
+   if (!done)
+      return false ;
+   total += pairs ;
+   maxIdent = std::max(maxIdent, std::abs(sumFirst - 1)) ;
+   sP[t.colAx] += viaT0 ;
+   eP[t.colAx] += viaT1 ;
+   for (int i=0; i<3; i++) {
+      sPo[i] = sP[i] ;
+      ePo[i] = eP[i] ;
+   }
+   totalOut = total ;
+   return true ;
+}
+
+// ------------------------------------------------------------------
+// Independent-presence model of a stage (for planning; -exact walks).
+// Each group (Gray position) occurs independently with its exact
+// marginal probability pi_k (k = its number of rows).  The stage is
+// then a recursion over the reflected Gray code: a block of k low bits
+// whose high bits have popcount c runs Gamma_k forwards or backwards;
+// Gamma_k = [0 Gamma_{k-1}] [1 Gamma_{k-1}^R] and its reverse is
+// [1 Gamma_{k-1}] [0 Gamma_{k-1}^R].  A block keeps, for gaps "all
+// absent" (v = 0) and "opaque absent" (v = 1): the product of absences,
+// the weight of each opaque group being first present (S) and last
+// present (F) - totals, by popcount, and per low bit - and the sum of
+// its internal pair terms.  Pairs across the middle factor into
+// F(first half) x S(second half); with the pair cost modelled as
+// T_f = g1_f(|g|) + g2_f(|h|) + beta_f |g & h| their sum needs only
+// those summaries (|g & h| = the common high bits + the per-bit
+// products; the top bits differ).  O(w^3) a stage.  The model is fitted
+// per stage by least squares, trimming entries it cannot fit; the rest,
+// dT = T - model (only for nearly equal g, h in the stages seen), is
+// added for pairs at most 2^7 - 1 positions apart by the window classes
+// of stageExpectGray.
+struct TModel {
+   std::vector<double> g1[2], g2[2] ;
+   double beta[2] = {0, 0} ;
+   std::vector<double> dT[2] ;   // T - model, by b.ti
+   bool anyDT = false ;
+} ;
+
+static TModel fitTModel(const BandTab &b, const StageTab &t) {
+   const int w = b.w ;
+   TModel M ;
+   for (int f=0; f<2; f++) {
+      // unknowns: g1[0..w], g2[1..w] (g2[0] = 0: the gauge), beta
+      const int NU = (w + 1) + w + 1 ;
+      struct E { int a, bb, i ; double v ; } ;
+      std::vector<E> es ;
+      for (int i=0; i<=w; i++)
+         for (int j=0; i+j<=w; j++)
+            for (int k=0; i+j+k<=w; k++) {
+               if (j + k == 0)
+                  continue ;          // g = h: never a pair
+               es.push_back({i + j, i + k, i, t.T[f][b.ti(i, j, k)]}) ;
+            }
+      std::vector<char> use(es.size(), 1) ;
+      std::vector<double> x(NU, 0) ;
+      for (int round=0; round<40; round++) {
+         std::vector<double> A((size_t)NU * NU, 0), r(NU, 0) ;
+         for (size_t e=0; e<es.size(); e++) {
+            if (!use[e])
+               continue ;
+            int idx[3] = {es[e].a, es[e].bb > 0 ? w + es[e].bb : -1, NU - 1} ;
+            double co[3] = {1, 1, (double)es[e].i} ;
+            for (int p=0; p<3; p++) {
+               if (idx[p] < 0)
+                  continue ;
+               r[idx[p]] += co[p] * es[e].v ;
+               for (int q=0; q<3; q++)
+                  if (idx[q] >= 0)
+                     A[(size_t)idx[p] * NU + idx[q]] += co[p] * co[q] ;
+            }
+         }
+         for (int p=0; p<NU; p++)
+            A[(size_t)p * NU + p] += 1e-12 ;   // unknowns no entry fixes
+         // Gaussian elimination with partial pivoting
+         std::vector<double> rr = r ;
+         std::vector<int> perm(NU) ;
+         for (int p=0; p<NU; p++)
+            perm[p] = p ;
+         for (int c=0; c<NU; c++) {
+            int pv = c ;
+            for (int q=c+1; q<NU; q++)
+               if (std::fabs(A[(size_t)q * NU + c]) > std::fabs(A[(size_t)pv * NU + c]))
+                  pv = q ;
+            if (pv != c) {
+               for (int q=0; q<NU; q++)
+                  std::swap(A[(size_t)c * NU + q], A[(size_t)pv * NU + q]) ;
+               std::swap(rr[c], rr[pv]) ;
+            }
+            double d = A[(size_t)c * NU + c] ;
+            for (int q=c+1; q<NU; q++) {
+               double fct = A[(size_t)q * NU + c] / d ;
+               if (fct == 0)
+                  continue ;
+               for (int s=c; s<NU; s++)
+                  A[(size_t)q * NU + s] -= fct * A[(size_t)c * NU + s] ;
+               rr[q] -= fct * rr[c] ;
+            }
+         }
+         for (int c=NU-1; c>=0; c--) {
+            double s = rr[c] ;
+            for (int q=c+1; q<NU; q++)
+               s -= A[(size_t)c * NU + q] * x[q] ;
+            x[c] = s / A[(size_t)c * NU + c] ;
+         }
+         // trim: drop the worst-fitting tenth of the entries in use
+         std::vector<std::pair<double,size_t>> res ;
+         for (size_t e=0; e<es.size(); e++)
+            if (use[e]) {
+               double m = x[es[e].a] + (es[e].bb > 0 ? x[w + es[e].bb] : 0) +
+                          x[NU - 1] * es[e].i ;
+               res.push_back({std::fabs(m - es[e].v), e}) ;
+            }
+         std::sort(res.rbegin(), res.rend()) ;
+         if (res.empty() || res[0].first < 1e-9 ||
+             res.size() < es.size() / 2)
+            break ;
+         size_t drop = std::max<size_t>(1, res.size() / 10) ;
+         for (size_t q=0; q<drop && res[q].first >= 1e-9; q++)
+            use[res[q].second] = 0 ;
+      }
+      M.g1[f].assign(w + 1, 0) ;
+      M.g2[f].assign(w + 1, 0) ;
+      for (int a=0; a<=w; a++)
+         M.g1[f][a] = x[a] ;
+      for (int bb=1; bb<=w; bb++)
+         M.g2[f][bb] = x[w + bb] ;
+      M.beta[f] = x[NU - 1] ;
+      M.dT[f].assign(t.T[f].size(), 0) ;
+      for (int i=0; i<=w; i++)
+         for (int j=0; i+j<=w; j++)
+            for (int k=0; i+j+k<=w; k++) {
+               if (j + k == 0)
+                  continue ;
+               double m = M.g1[f][i + j] + M.g2[f][i + k] + M.beta[f] * i ;
+               double d = t.T[f][b.ti(i, j, k)] - m ;
+               if (std::fabs(d) < 1e-9)
+                  d = 0 ;
+               M.dT[f][b.ti(i, j, k)] = d ;
+               M.anyDT |= d != 0 ;
+            }
+   }
+   return M ;
+}
+
+static const TModel &tModel(const BandTab &b, const StageTab &t) {
+   static std::map<const StageTab *, TModel> cache ;
+   auto it = cache.find(&t) ;
+   if (it == cache.end())
+      it = cache.emplace(&t, fitTModel(b, t)).first ;
+   return it->second ;
+}
+
+struct IBlock {
+   double Z[2] ;                      // P(all absent), P(opaque absent)
+   double St[2], Ft[2] ;              // totals
+   std::vector<double> Spc[2], Fpc[2] ;   // by full popcount
+   std::vector<double> Sb[2], Fb[2] ;     // by low bit
+   double pairs ;
+} ;
+
+static double stageExpectIndep(const BandTab &b, const StageTab &t, ll D,
+                               int odd, unsigned keep,
+                               const std::vector<double> &pik,
+                               const std::vector<double> &binom,
+                               double sPo[3], double ePo[3]) {
+   const int w = b.w ;
+   const TModel &M = tModel(b, t) ;
+   auto opq = [&](int k) { return (keep >> k & 1) && !t.trans[k] ; } ;
+   // blocks[k][c][dir]
+   std::vector<std::vector<std::array<IBlock,2>>> bl(w + 1) ;
+   for (int k=0; k<=w; k++)
+      bl[k].resize(w - k + 1) ;
+   for (int c=0; c<=w; c++)
+      for (int d=0; d<2; d++) {
+         IBlock &B = bl[0][c][d] ;
+         double p = (keep >> c & 1) ? pik[c] : 0 ;
+         bool o = opq(c) ;
+         B.Z[0] = 1 - p ;
+         B.Z[1] = o ? 1 - p : 1 ;
+         for (int v=0; v<2; v++) {
+            B.St[v] = B.Ft[v] = o ? p : 0 ;
+            B.Spc[v].assign(w + 1, 0) ;
+            B.Fpc[v].assign(w + 1, 0) ;
+            B.Spc[v][c] = B.Fpc[v][c] = B.St[v] ;
+         }
+         B.pairs = 0 ;
+      }
+   for (int k=1; k<=w; k++)
+      for (int c=0; c<=w-k; c++)
+         for (int d=0; d<2; d++) {
+            int t1 = d == 0 ? 0 : 1, t2 = 1 - t1 ;
+            const IBlock &P1 = bl[k-1][c + t1][0] ;   // Gamma_{k-1} forward
+            const IBlock &P2 = bl[k-1][c + t2][1] ;   // Gamma_{k-1} reversed
+            IBlock &B = bl[k][c][d] ;
+            B.pairs = P1.pairs + P2.pairs ;
+            double X[2][2] ;
+            for (int v=0; v<2; v++) {
+               double z1 = P1.Z[v], z2 = P2.Z[v] ;
+               B.St[v] = P1.St[v] + z1 * P2.St[v] ;
+               B.Ft[v] = z2 * P1.Ft[v] + P2.Ft[v] ;
+               B.Spc[v].assign(w + 1, 0) ;
+               B.Fpc[v].assign(w + 1, 0) ;
+               for (int a=0; a<=w; a++) {
+                  B.Spc[v][a] = P1.Spc[v][a] + z1 * P2.Spc[v][a] ;
+                  B.Fpc[v][a] = z2 * P1.Fpc[v][a] + P2.Fpc[v][a] ;
+               }
+               B.Sb[v].assign(k, 0) ;
+               B.Fb[v].assign(k, 0) ;
+               for (int q=0; q<k-1; q++) {
+                  B.Sb[v][q] = P1.Sb[v][q] + z1 * P2.Sb[v][q] ;
+                  B.Fb[v][q] = z2 * P1.Fb[v][q] + P2.Fb[v][q] ;
+               }
+               B.Sb[v][k-1] = t1 * P1.St[v] + t2 * z1 * P2.St[v] ;
+               B.Fb[v][k-1] = t1 * z2 * P1.Ft[v] + t2 * P2.Ft[v] ;
+               // pairs across the middle: g last present in P1, h first
+               // present in P2, |g & h| = c + common low bits
+               double FS = P1.Ft[v] * P2.St[v], bits = 0 ;
+               for (int q=0; q<k-1; q++)
+                  bits += P1.Fb[v][q] * P2.Sb[v][q] ;
+               for (int f=0; f<2; f++) {
+                  double g1s = 0, g2s = 0 ;
+                  for (int a=0; a<=w; a++) {
+                     g1s += P1.Fpc[v][a] * M.g1[f][a] ;
+                     g2s += P2.Spc[v][a] * M.g2[f][a] ;
+                  }
+                  X[v][f] = g1s * P2.St[v] + P1.Ft[v] * g2s +
+                            M.beta[f] * (c * FS + bits) ;
+               }
+            }
+            B.pairs += X[0][0] + X[1][1] - X[0][1] ;
+            B.Z[0] = P1.Z[0] * P2.Z[0] ;
+            B.Z[1] = P1.Z[1] * P2.Z[1] ;
+         }
+   const IBlock &W = bl[w][0][0] ;
+   double total = (double)(2 * D + (odd ? 1 : 0)) ;
+   double sP[3] = {0, 0, 0}, eP[3] = {0, 0, 0}, viaT0 = 0, viaT1 = 0 ;
+   for (int k=0; k<=w; k++)
+      if (keep >> k & 1)
+         total += binom[k] * pik[k] * (t.Ob[k] - 1) ;
+   total += W.Z[1] * t.JJ1 ;
+   viaT0 += W.Z[1] ;
+   viaT1 += W.Z[1] ;
+   for (int k=0; k<=w; k++) {
+      double s0 = W.Spc[0][k], sa = W.Spc[1][k] ;
+      double f0 = W.Fpc[0][k], fa = W.Fpc[1][k] ;
+      if (s0 == 0 && sa == 0 && f0 == 0 && fa == 0)
+         continue ;
+      total += s0 * t.IJ[0][k] + (sa - s0) * t.IJ[1][k] ;
+      total += f0 * t.IE[0][k] + (fa - f0) * t.IE[1][k] ;
+      sP[t.startAx[k]] += s0 ;
+      eP[t.endAx[k]] += f0 ;
+      viaT0 += sa - s0 ;
+      viaT1 += fa - f0 ;
+   }
+   total += W.pairs ;
+   // dT for near pairs (window classes, independent presences)
+   if (M.anyDT) {
+      static const int dtm = getenv("REFSOLVE_DTM") ? atoi(getenv("REFSOLVE_DTM")) : 7 ;
+      const int m = std::min(dtm, w - 2) ;
+      if (m >= 1) {
+         const int R = w - m ;
+         const unsigned L = (1u << m) - 1 ;
+         auto choose = [&](int n, int k) {
+            if (k < 0 || k > n)
+               return 0.0 ;
+            double c = 1 ;
+            for (int i=1; i<=k; i++)
+               c = c * (n - k + i) / i ;
+            return c ;
+         } ;
+         std::vector<std::array<double,2>> cntNone(R + 2, {0, 0}) ;
+         std::vector<std::array<std::array<double,2>,3>> cnt(R + 3) ;
+         for (auto &a : cnt)
+            for (auto &x : a)
+               x = {0, 0} ;
+         for (int c=0; c<=R; c++)
+            cntNone[c][c & 1] += choose(R, c) ;
+         for (int s=0; s<=R; s++) {
+            int h0 = s >= 1 ? 1 : 0 ;
+            if (s == R)
+               cnt[1][2][h0] += 1 ;
+            else if (s == R - 1)
+               cnt[h0][0][h0] += 1 ;
+            else {
+               int r = R - s - 1 ;
+               for (int bb=0; bb<2; bb++)
+                  for (int c2=bb; c2<=r; c2+=2)
+                     cnt[h0 + bb + c2][bb][h0] += choose(r, c2) ;
+            }
+         }
+         std::vector<double> lq(w + 1) ;
+         for (int k=0; k<=w; k++) {
+            double p = (keep >> k & 1) ? pik[k] : 0 ;
+            lq[k] = p >= 1 ? -INFINITY : std::log1p(-p) ;
+         }
+         auto pk = [&](int k) { return (keep >> k & 1) ? pik[k] : 0.0 ; } ;
+         std::vector<int> pcl(L + 1), dmn(L + 1), dpl(L + 1) ;
+         double acc = 0 ;
+         for (unsigned L0=0; L0<=L; L0++)
+            for (int h0=0; h0<2; h0++) {
+               unsigned g0 = 0 ;
+               for (unsigned j=0; j<=L; j++) {
+                  unsigned v = L0 + j, cj = v >> m, lv = v & L ;
+                  unsigned g = ((lv ^ (lv >> 1)) & ((1u << (m - 1)) - 1)) |
+                               ((((lv >> (m - 1)) & 1) ^ (unsigned)h0 ^ cj)
+                                << (m - 1)) ;
+                  if (j == 0)
+                     g0 = g ;
+                  pcl[j] = __builtin_popcount(g) ;
+                  dmn[j] = __builtin_popcount(g0 & ~g) ;
+                  dpl[j] = __builtin_popcount(g & ~g0) ;
+               }
+               unsigned tau = L0 == 0 ? L + 1 : (1u << m) - L0 ;
+               for (int kind=(L0 == 0 ? 3 : 0); kind<(L0 == 0 ? 4 : 3); kind++)
+                  for (int c=0; c<=R; c++) {
+                     double count = kind == 3 ? cntNone[c][h0] : cnt[c][kind][h0] ;
+                     if (count == 0)
+                        continue ;
+                     int ku = pcl[0] + c ;
+                     if (!opq(ku) || pk(ku) <= 0)
+                        continue ;
+                     double pu = pk(ku), la = 0, lo = 0 ;
+                     unsigned jmax = kind == 2 ? tau - 1 : L ;
+                     for (unsigned j=1; j<=jmax; j++) {
+                        bool fl = j >= tau ;
+                        int kh = pcl[j] + c +
+                                 (fl ? (kind == 0 ? 1 : kind == 1 ? -1 : 0) : 0) ;
+                        if (opq(kh)) {
+                           int dm = dmn[j] + (fl && kind == 1) ;
+                           int dp = dpl[j] + (fl && kind == 0) ;
+                           size_t ix = b.ti(ku - dm, dm, dp) ;
+                           double d0 = M.dT[0][ix], d1 = M.dT[1][ix] ;
+                           if (d0 != 0 || d1 != 0) {
+                              double pp = pu * pk(kh) ;
+                              double W0 = pp * std::exp(la) ;
+                              double Wa = pp * std::exp(lo) ;
+                              acc += count * (W0 * d0 + (Wa - W0) * d1) ;
+                           }
+                           lo += lq[kh] ;
+                        }
+                        la += lq[kh] ;
+                        if (count * pu * std::exp(lo) < 1e-12)
+                           break ;
+                     }
+                  }
+            }
+         total += acc ;
+      }
+   }
+   sP[t.colAx] += viaT0 ;
+   eP[t.colAx] += viaT1 ;
+   for (int i=0; i<3; i++) {
+      sPo[i] = sP[i] ;
+      ePo[i] = eP[i] ;
+   }
+   return total ;
+}
+
 double stageExpect(const BandTab &b, const StageTab &t, ll D, int odd,
                    double *identErr, double *startP = nullptr,
                    double *endP = nullptr) {
@@ -485,13 +1140,32 @@ double stageExpect(const BandTab &b, const StageTab &t, ll D, int odd,
       expect.push_back({binom[k] * presK[k], k}) ;
    }
    std::sort(expect.begin(), expect.end()) ;
-   double dropped = 0 ;
+   double dropped = 0, dropMass[3] = {0, 0, 0} ;
    for (auto &e : expect) {
       if (dropped + e.first > 1e-7)
          break ;
       dropped += e.first ;
+      dropMass[0] += binom[e.second] * qwn[e.second] ;
+      dropMass[1] += binom[e.second] * qwf[e.second] ;
+      dropMass[2] += binom[e.second] * qwm[e.second] ;
       keep &= ~(1u << e.second) ;
       qwn[e.second] = qwf[e.second] = qwm[e.second] = 0 ;
+   }
+   // independent presences (planning): REFSOLVE_EXACT=1 for the exact
+   // formula at every width
+   static const bool exactAll = getenv("REFSOLVE_EXACT") != nullptr ;
+   static const int indepW = getenv("REFSOLVE_INDEPW")
+                             ? atoi(getenv("REFSOLVE_INDEPW")) : 12 ;
+   if (!exactAll && w >= indepW) {
+      double s3[3], e3[3] ;
+      double tot = stageExpectIndep(b, t, D, odd, keep, presK, binom, s3, e3) ;
+      for (int i=0; i<3; i++) {
+         if (startP)
+            startP[i] = s3[i] ;
+         if (endP)
+            endP[i] = e3[i] ;
+      }
+      return tot ;
    }
    if ((keep & ~sure) == 0) {
       // every kept group occurs: a fixed walk
@@ -520,6 +1194,31 @@ double stageExpect(const BandTab &b, const StageTab &t, ll D, int odd,
             endP[i] = i == ea ;
       }
       return total ;
+   }
+   // by Gray classes (no walk over the 2^w positions) when it applies;
+   // REFSOLVE_DIRECT=1: always walk (for checking)
+   static const bool direct = getenv("REFSOLVE_DIRECT") != nullptr ;
+   double grayChk = -1 ;
+   static const int grayW = getenv("REFSOLVE_GRAYW")
+                            ? atoi(getenv("REFSOLVE_GRAYW")) : 10 ;
+   if (!direct && w >= grayW) {
+      double tot, s3[3], e3[3], mi = 0 ;
+      if (stageExpectGray(b, t, D, odd, keep, sure, qwn, qwf, qwm, presK,
+                          binom, dropMass, tot, s3, e3, mi)) {
+         static const bool grayChkOn = getenv("REFSOLVE_GRAYCHK") != nullptr ;
+         if (!grayChkOn) {
+            if (identErr)
+               *identErr = std::max(*identErr, mi) ;
+            for (int i=0; i<3; i++) {
+               if (startP)
+                  startP[i] = s3[i] ;
+               if (endP)
+                  endP[i] = e3[i] ;
+            }
+            return tot ;
+         }
+         grayChk = tot ;
+      }
    }
    std::vector<double> qn(G), qf(G), qm(G) ;
    // prefix / suffix sums: all groups (P, S), transparent ones (PT, ST)
@@ -552,6 +1251,13 @@ double stageExpect(const BandTab &b, const StageTab &t, ll D, int odd,
       Sm[u] = Sm[u+1] + qm[u] ;
       STm[u] = STm[u+1] + (tr[u] ? qm[u] : 0) ;
    }
+   // Total kept mass, exactly 1 - the dropped mass (the q of all
+   // classes sum to 1).  Complements are formed as this minus the gap
+   // (a difference of prefix sums), not as prefix + suffix sums: those
+   // carry up to ~1e-12 of rounding over 2^w terms, which the D-th power
+   // in a(S) turned into relative errors of D x 1e-12.
+   const double Tn = 1 - dropMass[0], Tf = 1 - dropMass[1] ;
+   const double Tm = odd ? 1 - dropMass[2] : 1 ;
    // a(S) from the complements of S (cn, cf, cm: the probabilities of
    // a near / far / middle-layer pattern outside S)
    // (even n: no middle layer, cm ignored)
@@ -604,7 +1310,16 @@ double stageExpect(const BandTab &b, const StageTab &t, ll D, int odd,
          v[u] = (mask >> pc[u] & 1) ? (unsigned)u : v[u+1] ;
       return v ;
    } ;
+   struct ChkOut {
+      double &g ; const StageTab &t ; double &tot ;
+      ~ChkOut() {
+         if (g >= 0 && std::fabs(g - tot) > 1e-6 * std::max(1.0, std::fabs(tot)))
+            fprintf(stderr, "GRAYCHK pn %.4f pf %.4f direct %.10g gray %.10g diff %.4g\n",
+                    t.pn, t.pf, tot, g, g - tot) ;
+      }
+   } ;
    double total = (double)(2 * D + (odd ? 1 : 0)) ;
+   ChkOut chkOut{grayChk, t, total} ;
    double maxIdent = 0 ;
    // no opaque group at all: joint to joint through transparent ones
    double sumFirst = 0 ;
@@ -643,19 +1358,20 @@ double stageExpect(const BandTab &b, const StageTab &t, ll D, int odd,
       if (tr[u] || pres <= 0)
          continue ;
       // u first opaque: [0, u) absent (P0) or its opaque part (Pany)
-      double P0 = u > firstSure ? 0 : one(u, Sn[u], Sf[u], Sm[u]) ;
+      double P0 = u > firstSure ? 0 : one(u, Tn - Pn[u], Tf - Pf[u], Tm - Pm[u]) ;
       double Pa = u > firstSureO ? 0
-                : one(u, Sn[u] + PTn[u], Sf[u] + PTf[u], Sm[u] + PTm[u]) ;
+                : one(u, Tn - (Pn[u] - PTn[u]), Tf - (Pf[u] - PTf[u]),
+                      Tm - (Pm[u] - PTm[u])) ;
       sumFirst += Pa ;
       total += P0 * t.IJ[0][pc[u]] + (Pa - P0) * t.IJ[1][pc[u]] ;
       sP[t.startAx[pc[u]]] += P0 ;
       viaT0 += Pa - P0 ;
       // u last opaque: (u, G) absent, or its opaque part
       double L0 = anySure && u < lastSure ? 0
-                : one(u, Pn[u+1], Pf[u+1], Pm[u+1]) ;
+                : one(u, Tn - Sn[u+1], Tf - Sf[u+1], Tm - Sm[u+1]) ;
       double La = anySureO && u < lastSureO ? 0
-                : one(u, Pn[u+1] + STn[u+1], Pf[u+1] + STf[u+1],
-                      Pm[u+1] + STm[u+1]) ;
+                : one(u, Tn - (Sn[u+1] - STn[u+1]), Tf - (Sf[u+1] - STf[u+1]),
+                      Tm - (Sm[u+1] - STm[u+1])) ;
       total += L0 * t.IE[0][pc[u]] + (La - L0) * t.IE[1][pc[u]] ;
       eP[t.endAx[pc[u]]] += L0 ;
       viaT1 += La - L0 ;
@@ -696,7 +1412,7 @@ double stageExpect(const BandTab &b, const StageTab &t, ll D, int odd,
             pn_ = rn_, pf_ = rf_, f = false ;
          } ;
          for (size_t h=nx[u+1]; h<G; h=nx[h+1]) {
-            double cn = Pn[u+1] + Sn[h], cf = Pf[u+1] + Sf[h] ;
+            double cn = Tn - (Pn[h] - Pn[u+1]), cf = Tf - (Pf[h] - Pf[u+1]) ;
             double cnO = cn + (PTn[h] - PTn[u+1]) ;
             double cfO = cf + (PTf[h] - PTf[u+1]) ;
             if (cnO <= 0 || cfO <= 0)
@@ -746,8 +1462,8 @@ double stageExpect(const BandTab &b, const StageTab &t, ll D, int odd,
          }
       } else
       for (size_t h=nx[u+1]; h<G; h=nx[h+1]) {
-         double cn = Pn[u+1] + Sn[h], cf = Pf[u+1] + Sf[h] ;
-         double cm = Pm[u+1] + Sm[h] ;
+         double cn = Tn - (Pn[h] - Pn[u+1]), cf = Tf - (Pf[h] - Pf[u+1]) ;
+         double cm = Tm - (Pm[h] - Pm[u+1]) ;
          double cnO = cn + (PTn[h] - PTn[u+1]) ;
          double cfO = cf + (PTf[h] - PTf[u+1]) ;
          double cmO = cm + (PTm[h] - PTm[u+1]) ;
@@ -981,8 +1697,7 @@ double lowerBandMoves(Chain &chain, int w, ll D, int odd) {
 // Grid: exact for D <= GRID0; above, D_j = round(GRID0 2^(j / 8)),
 // j >= 0, with a cubic through four grid points in log D (the
 // overhead, moves - 2 D L, is smooth there; tested error well under a
-// move).  Values are cached in <chain file>.ovh ("odd w D value"
-// lines after the chain hash), appended as they are computed.
+// move).  Values are computed when first needed and kept for the run.
 namespace {
 const ll GRID0 = 64 ;
 const int GSTEPS = 8 ;    // grid points per octave
@@ -991,85 +1706,21 @@ ll gridD(int j) {
    return (ll)std::llround((double)GRID0 * std::exp2((double)j / GSTEPS)) ;
 }
 
-struct OvhCache {
-   std::map<std::tuple<int, int, ll>, double> v ;   // (odd, w, D)
-   std::ofstream out ;
-} ;
-
-OvhCache &ovhCache(Chain &chain) {
-   static std::map<Chain *, OvhCache> caches ;
-   auto it = caches.find(&chain) ;
-   if (it != caches.end())
-      return it->second ;
-   OvhCache &c = caches[&chain] ;
-   unsigned long long h = tableHash(chain) ;
-   std::string file = chain.name + (stageToggle ? ".ovh" : ".ovh0") ;
-   bool ok = false ;
-   {
-      std::ifstream in(file) ;
-      unsigned long long h2 = 0 ;
-      ok = (bool)(in >> std::hex >> h2 >> std::dec) && h2 == h ;
-      // line by line; a malformed or non-finite line is fatal (fix or
-      // delete the file), naming the file and the line
-      std::string line ;
-      std::getline(in, line) ;
-      int lineno = 1 ;
-      while (ok && std::getline(in, line)) {
-         lineno++ ;
-         if (line.empty())
-            continue ;
-         int o, w, used = 0 ;
-         long long D ;
-         char xs[64] ;
-         double x = NAN ;
-         if (sscanf(line.c_str(), "%d %d %lld %63s %n", &o, &w, &D, xs,
-                    &used) == 4 && used == (int)line.size())
-            x = strtod(xs, nullptr) ;
-         if (!std::isfinite(x)) {
-            fprintf(stderr, "%s:%d: bad cache line \"%s\"\n", file.c_str(),
-                    lineno, line.c_str()) ;
-            error("! bad band-overhead cache file (fix or delete it)") ;
-         }
-         c.v[std::make_tuple(o, w, (ll)D)] = x ;
-      }
-   }
-   if (ok)
-      c.out.open(file, std::ios::app) ;
-   else {
-      c.v.clear() ;
-      c.out.open(file) ;
-      if (c.out)
-         c.out << std::hex << h << std::dec << "\n" ;
-   }
-   c.out.precision(17) ;
-   return c ;
-}
-
 double ovhAt(Chain &chain, int w, ll D, int odd) {
-   OvhCache &c = ovhCache(chain) ;
-   auto key = std::make_tuple((int)odd, w, D) ;
-   auto it = c.v.find(key) ;
-   if (it != c.v.end())
+   // grid values, kept in memory for the run (no disk cache: computing
+   // them takes seconds even at n = 2^30)
+   static std::map<std::tuple<Chain *, int, int, ll>, double> memo ;
+   auto key = std::make_tuple(&chain, (int)odd, w, D) ;
+   auto it = memo.find(key) ;
+   if (it != memo.end())
       return it->second ;
-   // REFSOLVE_OVH_LIST=1: list the uncomputed grid points (for
-   // computing them elsewhere, in parallel) instead of computing them
-   static const bool listOnly = getenv("REFSOLVE_OVH_LIST") != nullptr ;
-   if (listOnly) {
-      static std::set<std::tuple<std::string, int, int, ll>> seen ;
-      if (seen.insert({chain.name, (int)odd, w, D}).second)
-         printf("OVH %s %d %d %lld\n", chain.name.c_str(), (int)odd, w,
-                (long long)D) ;
-      return 0 ;
-   }
    double x = expectedBandMoves(chain, w, D, odd) -
               2.0 * (double)D * (double)chain.totalStages() ;
    if (!std::isfinite(x))
       error(("! band overhead not finite: " + chain.name + " w " +
             std::to_string(w) + " D " + std::to_string(D) + " odd " +
             std::to_string(odd)).c_str()) ;
-   c.v[key] = x ;
-   if (c.out)
-      c.out << (int)odd << " " << w << " " << D << " " << x << std::endl ;
+   memo[key] = x ;
    return x ;
 }
 }

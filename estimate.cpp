@@ -574,7 +574,7 @@ BandPlan dpBands(ll n, std::vector<Chain *> chains, LeftoverSolver &left,
    BandCoster bc(chains, midMode(n, opt), worst,
                  leftoverCosts(left, worst)) ;
    bc.inner = innerFor(opt, worst) ;
-   int wlim = opt.dpWmax > 0 ? opt.dpWmax : worst ? 30 : 16 ;
+   int wlim = opt.dpWmax > 0 ? opt.dpWmax : 30 ;
    const ll TEX = 2000000 ;
    ll Tx = std::min(T, TEX) ;
    // f[D]: least cost of finishing the innermost D depths

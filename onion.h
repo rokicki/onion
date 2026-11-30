@@ -28,8 +28,8 @@ struct OnionOptions {
    int D2 = 1 << 30 ;         // greedy: chains[1] from D2 deep layers
    bool verbose = false ;
    bool fast = true ;         // false (-S): simulate the full cube
-   int planner = 0 ;          // band layout: 0 greedy, 1 DP, 2 both
-   int dpWmax = 0 ;           // widest DP band (0: 16 average, 30 worst)
+   int planner = 1 ;          // band layout: 0 greedy, 1 DP (default), 2 both
+   int dpWmax = 0 ;           // widest DP band (0: 30; was 16 average)
    std::vector<Band> layout ; // if set, the bands to use (from -B dp)
    const WingPlanner *wingCert = nullptr ;  // -C: certified wings
    bool midOnion = true ;     // middle line in the onion (-Lm 0: leftovers)

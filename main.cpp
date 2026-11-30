@@ -45,23 +45,27 @@ static void usage() {
    "  -s        slow: apply every move to the whole cube (same moves as\n"
    "            the fast solver), then check the solution by replaying it\n"
    "            on a fresh copy of the scrambled cube\n"
-   "  -g        greedy band layout (the default for now)\n"
-   "  -B p      band layout: greedy, dp, or both (estimates)\n"
-   "  -Wmax w   widest band (default: greedy 30; dp 16 average, 30 worst)\n"
+   "  -g        greedy band layout (default: the DP)\n"
+   "  -B p      band layout: dp (default), greedy, or both (estimates)\n"
+   "  -Wmax w   widest band (default 30)\n"
    "  -L b      leftover beam width (default 4; 0: the old fixed plan)\n"
    "  -oldgroups  undo and redo the whole setup between row-pattern\n"
    "            groups (default: toggle the changed rows only)\n"
    "  -Lp b     leftover mirror-pair beam width (default 1; 0: none)\n"
    "  -Lm 0     odd n: middle line by 3-cycle leftovers, not the onion\n"
+   "  -plain    onion only: no certified stages, no gullicube inner\n"
+   "            solver, even in a CERT=1 / GULLI=1 build\n"
    "  -I dir    inner subcube by gullicube's centre solver, data (*.cls)\n"
-   "            in dir (needs make GULLI=1); -Ib w: its beam width (16;\n"
+   "            in dir (needs make GULLI=1, where it is on by default with\n"
+   "            the fetched gullicube's data); -Ib w: its beam width (16;\n"
    "            at most ~1.5 min single-threaded on the largest core the\n"
    "            DP picks, ~83 depths); -time s: instead pick the width by\n"
    "            gullicube's time budget of s seconds (probes, calibration)\n"
    "  -C dir    work harder on smaller cubes: certified x-centre, wing\n"
    "            and oblique pair (69 each, tentative; inner subcube) solvers from\n"
    "            this certificate directory (rokicki/obliques; -C get\n"
-   "            fetches it with git); needs make CERT=1.  The first run\n"
+   "            fetches it with git); needs make CERT=1, where -C get\n"
+   "            is the default.  The first run\n"
    "            builds about 1.9 GB of tables, cached in -Cc dir\n"
    "            (default ~/.cache/refsolve); -Co 0: no certified pairs\n"
    "  -G        group-aware planning (fewer distinct patterns)\n"
@@ -134,6 +138,7 @@ int main(int argc, char *argv[]) {
    bool certPairs = true ;
    int gulliWidth = -1 ;   // -1: 16, or the time budget with -time
    double timeBudget = 0 ;
+   bool plain = false ;     // -plain: onion only, even with CERT / GULLI
    ll n = 0 ;
    for (int i=1; i<argc; i++) {
       std::string a = argv[i] ;
@@ -179,6 +184,7 @@ int main(int argc, char *argv[]) {
       else if (a == "-Ib") gulliWidth = atoi(next()) ;
       else if (a == "-time") timeBudget = atof(next()) ;
       else if (a == "-oldgroups") stageToggle = false ;
+      else if (a == "-plain") plain = true ;
       else if (a[0] == '-') usage() ;
       else n = (ll)atof(a.c_str()) ;
    }
@@ -197,6 +203,25 @@ int main(int argc, char *argv[]) {
    LeftoverSolver left ;
    left.beam = leftBeam ;
    left.pairBeam = pairBeam ;
+   // CERT=1 / GULLI=1 builds use those solvers unless -plain
+   if (plain) {
+      certDir.clear() ;
+      gulliDir.clear() ;
+   } else {
+#ifdef REFSOLVE_CERT
+      if (certDir.empty())
+         certDir = "get" ;
+#endif
+#ifdef REFSOLVE_GULLI
+      if (gulliDir.empty()) {
+#ifdef REFSOLVE_GULLIDATA
+         gulliDir = REFSOLVE_GULLIDATA ;
+#else
+         gulliDir = exeDir(argv[0]) + "/ext/gullicube/data" ;
+#endif
+      }
+#endif
+   }
 #ifdef REFSOLVE_GULLI
    GulliInner gulliInner ;
    if (!gulliDir.empty()) {

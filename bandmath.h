@@ -76,5 +76,5 @@ int checkBandMath(Chain &chain, int w, ll D, int odd, int trials) ;
 
 // expectedBandMoves as the planner uses it: exact for D <= 64, above
 // that a cubic in log D through grid points 2^(1/8) apart (error well
-// under a move); grid values are cached on disk in <chain file>.ovh.
+// under a move); grid values are computed when needed and kept for the run.
 double plannedBandMoves(Chain &chain, int w, ll D, int odd) ;

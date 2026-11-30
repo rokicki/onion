@@ -45,8 +45,9 @@ where they overlap.
     ./refsolve -s 40           # slow: every move on the whole cube, checked
     ./refsolve -S -d 40        # per-phase statistics, every band
     ./refsolve -seed 7 40      # another random cube
-    ./refsolve -B dp 128       # dynamic-programming band layout
+    ./refsolve -g 128          # greedy band layout (default: DP)
     ./refsolve -B both -e 4096 # greedy and DP layouts, estimated
+    ./refsolve -plain 128      # onion only, even in a CERT/GULLI build
     ./refsolve -c nets/hg5.chain 64   # one chain only (default: all)
     ./refsolve -T 13           # self-test, sizes 2..13
 
@@ -59,9 +60,12 @@ whose turns cancel removed; this is the metric used throughout).
 ## Optional: certified solvers ("work harder on smaller cubes")
 
     make clean ; make CERT=1
-    ./refsolve -C get 40                         # fetch with git, then solve
+    ./refsolve 40                                # -C get is the default
     ./refsolve -C path/to/obliques/certificate 40    # a local clone
+    ./refsolve -plain 40                         # without them
 
+A CERT=1 build uses the certified solvers by default (as `-C get`);
+`-plain` turns them (and gullicube, below) off for an onion-only solve.
 With `make CERT=1` and `-C dir` (the `certificate/` directory of
 https://github.com/rokicki/obliques, whose `pools/` beside it are also
 read; `-C get` fetches both with a sparse git clone into
@@ -116,7 +120,12 @@ compiled, and a plain build rejects `-C`.
 ## Optional: gullicube's centre solver for the inner subcube
 
     make clean ; make GULLI=1          # fetches gullicube into ext/gullicube
-    ./refsolve -I ext/gullicube/data 128
+    ./refsolve 128                     # uses ext/gullicube/data by default
+    ./refsolve -plain 128              # without it
+
+A GULLI=1 build uses gullicube's solver by default, with the data of
+the gullicube make fetched (`-I dir` for another copy; `-plain` for an
+onion-only solve).
 
 `make GULLI=1` compiles gullicube's centre solver (pair, diagonal and
 mid beams with finish tables, one merge; from `GULLISRC`, default
@@ -203,7 +212,6 @@ replayed on an independent sticker simulator (`stickercube.cpp`).
 | `solve` | the whole solve, and the self-test |
 | `estimate` | move counts for any n without solving |
 | `main.cpp` | options |
-| `ovhpoint.cpp` | one estimator grid point, for filling the cache in parallel (`make ovhpoint`) |
 | `tools/` | `bandcheck` (estimator formula against the executor), `stagedump` (a stage's effect); `make tools` |
 | `nets/` | the stage nets and chains (all loaded by default; cheapest `nets/hg5s150.chain`: hg5 with the 17-stage xx0011 net from search s150, 1-2% under hg5 at every n) |
 
@@ -220,20 +228,21 @@ replayed on an independent sticker simulator (`stickercube.cpp`).
   two).  Leftovers, wings and corners use sampled per-orbit costs.
 * Worst case (`-w`): a proven upper bound on the raw (hence merged)
   moves, checked against every self-test solve.
-* `-B dp` lays out the bands by dynamic programming (a chain per band),
-  `-g` / `-B greedy` by a greedy rule; plans print as width x count
-  runs from the centre out.
+* The bands are laid out by dynamic programming (a chain per band; the
+  default, `-B dp`) or by a greedy rule (`-g` / `-B greedy`); plans
+  print as width x count runs from the centre out.
 * Speed.  The planner evaluates the average-case formula exactly for
   D <= 64 deep layers and, above that, by a cubic in log D through grid
-  points 2^(1/8) apart (error well under a move).  Grid values and the
-  bit probabilities are static per chain, so they are cached next to
-  the chain file (nets/X.chain.ovh, nets/X.chain.bits, tagged with a
-  hash of the chain; a stale cache is rebuilt).  With the caches
-  filled a DP estimate takes about 0.1 s at any n up to 2^20; filling
-  them takes seconds for n up to a few thousand, about a minute for
-  n = 65536.  The formula costs about 2^w per stage, so the average-
-  case DP stops at width 16 unless -Wmax says otherwise (worst case:
-  30).
+  points 2^(1/8) apart (error well under a move).  Grid values are
+  computed when first needed and kept for the run (no disk cache).
+  Bands narrower than 12 rows use the exact formula; wider ones assume
+  the row-pattern groups occur independently (exact marginals), which
+  turns a stage into a recursion over the reflected Gray code, O(w^3)
+  instead of ~2^w: within about 1e-5 of the band's moves at w = 12-13
+  and 1e-7 or less from w = 16 on (`REFSOLVE_EXACT=1` forces the exact
+  formula everywhere, at ~2^w per stage).  A DP estimate from scratch
+  takes about 4 s at n = 2^20 and 22 s at n = 2^30; widths up to
+  `-Wmax` (default 30).
 
 DP solves against the DP average estimate (whole solve, one random
 position each, seed 1):
@@ -258,7 +267,7 @@ Against actual solves (4 solves each, greedy layout, older estimator):
 | 32 | 21404    | 21170          |
 
 For large n the count tends to L / (4 w) n^2, with L stages per chain
-and band width w.  The greedy layout (the default) gives each band the
+and band width w.  The greedy layout (`-g`) gives each band the
 width with the lowest exact cost per depth (onion plus leftover moves,
 divided by w), by a local search starting from a simple cost model
 (`-cg`, `-K`; `-cgw` uses the model alone, the rule before 2026-11-29,
@@ -266,21 +275,12 @@ which picked about one width too narrow: 3-6% more moves from n = 128
 on).  Widths are capped by `-Wmax` (default 30; it was 11 until
 2026-11-29, which made large estimates Theta(n^2)).
 
-## Caches and the cost of estimates
+## Caches
 
-The estimator's band costs come from grid points (width w, depth D),
-each computed exactly once and cached in `nets/<chain>.ovh`; bit
-probabilities in `nets/<chain>.bits`; leftover (3-cycle) costs in
-`nets/leftover.cost`.  The repository ships them filled, so estimates
-are fast (seconds at any n up to 2^30 for the default greedy layout).
-A missing grid point costs about 2^w per stage and grows ~2.3x per
-extra row of width: seconds at w <= 16, ~1 minute at w = 20, ~20
-minutes at w = 23.  To fill many points in parallel processes:
-
-    make ovhpoint
-    REFSOLVE_OVH_LIST=1 ./refsolve -e 1073741824 | grep '^OVH'   # list missing points
-    ./ovhpoint nets/hg5.chain 0 23 536870912     # one point -> a cache line
-    # append the printed lines to nets/hg5.chain.ovh, then run -e again
+Bit probabilities are cached in `nets/<chain>.bits` and leftover
+(3-cycle) costs in `nets/leftover.cost` (both shipped).  The band
+costs are not cached: they are computed on each run (seconds, see
+Estimates).
 
 ## Related
 
