@@ -1,4 +1,7 @@
 #include "wings.h"
+#include <map>
+#include <random>
+#include <tuple>
 #include <algorithm>
 #include <cmath>
 #include <cstdio>
@@ -246,19 +249,51 @@ static const Lib &library(int wi, const WingPlanner *cert) {
 }
 
 static double estimateLib(double orbits, int samples, bool worst,
-                          const Lib &algs) ;
+                          const Lib &algs, std::mt19937_64 &g) ;
+
+double estimateWingLib(int wi, double orbits, int samples, bool worst,
+                       const WingPlanner *cert) {
+   return wi < 0 || wi >= NW ? -1
+          : estimateLib(orbits, samples, worst, library(wi, cert), rng) ;
+}
+
+// The library to use for `orbits` orbits: the one with the lowest
+// expected moves (average) or the lowest proven bound (worst), among
+// the distinct ones (without the certified lines all six are the same;
+// with them, short lines win on small cubes and few slice moves on
+// large ones).  Sampled with a generator of its own (a fixed seed), so
+// choosing during a solve leaves the scrambles alone.
+int chooseWingLib(double orbits, bool worst, const WingPlanner *cert) {
+   static std::map<std::tuple<double, bool, bool>, int> cache ;
+   auto key = std::make_tuple(orbits, worst, cert != nullptr) ;
+   auto it = cache.find(key) ;
+   if (it != cache.end())
+      return it->second ;
+   int best = 0 ;
+   double bc = 1e300 ;
+   for (int wi=0; wi<NW; wi++) {
+      bool dup = false ;
+      for (int v=0; v<wi && !dup; v++)
+         dup = library(v, cert) == library(wi, cert) ;
+      if (dup)
+         continue ;
+      std::mt19937_64 g(7177 + wi) ;
+      double c = estimateLib(orbits, worst ? 100 : 20000, worst,
+                             library(wi, cert), g) ;
+      if (c < bc)
+         bc = c, best = wi ;
+   }
+   return cache[key] = best ;
+}
 
 double estimateWingMoves(double orbits, int samples, bool worst,
                          const WingPlanner *cert) {
-   double b = 1e300 ;
-   for (int wi=0; wi<NW; wi++)
-      b = std::min(b, estimateLib(orbits, samples, worst,
-                                  library(wi, cert))) ;
-   return b ;
+   return estimateLib(orbits, samples, worst,
+                      library(chooseWingLib(orbits, worst, cert), cert), rng) ;
 }
 
 static double estimateLib(double orbits, int samples, bool worst,
-                          const Lib &algs) {
+                          const Lib &algs, std::mt19937_64 &g) {
    if (orbits <= 0)
       return 0 ;
    std::vector<int> slices(4048, 0) ;
@@ -272,7 +307,7 @@ static double estimateLib(double orbits, int samples, bool worst,
    for (int s=0; s<samples; s++) {
       for (int i=0; i<24; i++)
          p[i] = i ;
-      std::shuffle(p.begin(), p.end(), rng) ;
+      std::shuffle(p.begin(), p.end(), g) ;
       if (permParity(p))
          std::swap(p[0], p[1]) ;
       auto seq = solveWithCycles(p) ;
@@ -463,7 +498,8 @@ static ll mergedLength(int n, const std::vector<mv> &v) {
    return mc.count() ;
 }
 
-ll solveWings(xcube &cube, MoveSink &sink, const WingPlanner *cert) {
+ll solveWings(xcube &cube, MoveSink &sink, const WingPlanner *cert,
+              bool worst) {
    ll before = sink.raw() ;
    if (cube.My == 0) {
       sink.phase("corners") ;
@@ -486,12 +522,17 @@ ll solveWings(xcube &cube, MoveSink &sink, const WingPlanner *cert) {
       for (size_t i=s0.size(); i-- > 0; )
          aux.move(mv{1, s0[i].face, (short)(4 - s0[i].twist)}) ;
    }
-   // the batched relative 3-cycles from the library that merges
-   // shortest, with the frame solve
+   // the batched relative 3-cycles from the library chosen for this
+   // many orbits and this mode, with the frame solve
+   // (REFSOLVE_WINGALL=1: try every library, keep the shortest)
    std::vector<mv> moves ;
    ll best = -1 ;
    size_t fs = 0 ;
+   static const bool all = getenv("REFSOLVE_WINGALL") != nullptr ;
+   int pick = chooseWingLib(cube.My, worst, cert) ;
    for (int wi=0; wi<NW; wi++) {
+      if (!all && wi != pick)
+         continue ;
       size_t at ;
       std::vector<mv> c = batchedWings(cube, aux, library(wi, cert), at) ;
       ll len = mergedLength(cube.n, c) ;

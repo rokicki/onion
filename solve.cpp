@@ -46,7 +46,7 @@ void solveCube(xcube &cube, MoveSink &sink, Chain &chain,
    // wings relative to the frame, then the frame (corners and middle
    // edges) as one 3x3x3
    sink.phase("wings") ;
-   solveWings(cube, sink, opt.wingCert) ;
+   solveWings(cube, sink, opt.wingCert, opt.bands.worst) ;
    sink.finish() ;
    if (!cube.solved())
       error("! cube is not solved") ;

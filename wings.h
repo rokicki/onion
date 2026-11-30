@@ -52,14 +52,20 @@ ll fixWingParityAfter(xcube &cube, MoveSink &sink) ;
 
 // Solve all wings (orbits left odd get the parity fix first).  Returns
 // the number of moves.
+// The library is chosen for the number of orbits and the mode (worst:
+// lowest proven bound, else lowest expected moves; chooseWingLib).
 ll solveWings(xcube &cube, MoveSink &sink,
-              const WingPlanner *cert = nullptr) ;
+              const WingPlanner *cert = nullptr, bool worst = false) ;
+int chooseWingLib(double orbits, bool worst, const WingPlanner *cert) ;
 
 // Expected moves of solveWings for `orbits` random (even) wing orbits.
 // Slice moves are paid per orbit; the outer moves of an algorithm are
 // paid once per round in which some orbit needs it, so the expected
 // number of distinct 3-cycles per round is estimated from sampled
 // per-round frequencies.
-// With cert, the least over both 3-cycle libraries.
+// The library is the one chooseWingLib picks (as the solve does).
 double estimateWingMoves(double orbits, int samples, bool worst,
                          const WingPlanner *cert = nullptr) ;
+// The same for library wi alone (-1 past the last).
+double estimateWingLib(int wi, double orbits, int samples, bool worst,
+                       const WingPlanner *cert = nullptr) ;

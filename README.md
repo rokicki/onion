@@ -83,9 +83,13 @@ per orbit:
   (one unpaired orbit a round), + 20 once for the frame (12 3-cycles at most; the solver
   uses the fewest, need = (24 - odd cycles) / 2).  For each 3-cycle the
   library takes the line with the least slice moves + w x outer moves;
-  each solve tries a few w and keeps the shortest (short lines win on
-  small cubes, few slice moves on large ones, where batching pays the
-  outer moves once a round).  The certificate's staged wing method
+  the solve uses the one w with the lowest expected moves for its
+  number of wing orbits, or with -w the lowest proven bound (short
+  lines win on small cubes, few slice moves on large ones, where
+  batching pays the outer moves once a round; the average crossover is
+  near n = 2048-4096, the worst-case one between 4096 and 16384).
+  Trying every w and keeping the shortest saved under 0.6% of the wing
+  moves at 6x the wing time (`REFSOLVE_WINGALL=1` still does it).  The certificate's staged wing method
   (162, or 155 on even orbits) is dominated and not used;
 * oblique pairs (p, q) / (q, p) of the inner subcube: 69 a pair, used
   tentatively (`certobl.cpp`, the P = 80 small certificate with
